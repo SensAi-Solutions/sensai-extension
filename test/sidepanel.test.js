@@ -878,16 +878,35 @@ describe('the final click from the list: one read again, six comparisons, at mos
     expect(view().textContent).not.toContain('Actualisation…')
   })
 
-  it('« Fil résolu. » stays through the next 60 s read; a failed background read does not replace it either', async () => {
+  it('« Fil résolu. » stays through a 60 s read; a failed one adds « non actualisée » to it; the next success shows it alone again', async () => {
     let n = 0
     const { s } = await open({ list: () => (++n === 3 ? json(503, {}) : json(200, page(n === 1 ? [item(1), item(2)] : [item(2)]))) })
     await listConfirmYes(1)
     await vi.advanceTimersByTimeAsync(60000)
     expect(s.calls('list')).toHaveLength(2)
-    expect(view().textContent).toContain('Fil résolu.')
+    expect(view().querySelector('[role=status]').textContent).toBe('Fil résolu.')
     await vi.advanceTimersByTimeAsync(60000)
     expect(s.calls('list')).toHaveLength(3)
-    expect(view().textContent).toContain('Fil résolu.')
+    expect(view().querySelector('[role=status]').textContent).toBe('Fil résolu. Liste non actualisée.')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('list')).toHaveLength(4)
+    expect(view().querySelector('[role=status]').textContent).toBe('Fil résolu.')
+  })
+
+  it('the last client resolved, then repeated 429s while a new request arrives: « non actualisée » is shown each time (Codex P2)', async () => {
+    let n = 0
+    const { s } = await open({ list: () => (++n === 2 || n === 3 ? json(429, { code: 'rate_limited' }) : json(200, page(n === 1 ? [item(1)] : [item(3)]))) })
+    await listConfirmYes(1)
+    expect(view().textContent).toContain('Rien à traiter.')
+    for (const reads of [2, 3]) {
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(s.calls('list')).toHaveLength(reads)
+      expect(view().querySelector('[role=status]').textContent).toBe(`Fil résolu. ${T.notRefreshedRate}`)
+      expect(view().textContent).toContain('Rien à traiter.')
+    }
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(names()).toEqual(['Client 3'])
+    expect(view().querySelector('[role=status]').textContent).toBe('Fil résolu.')
   })
 
   it('a list read in flight answered after a 200: the client just resolved stays gone; a later read may list it again', async () => {

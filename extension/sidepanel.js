@@ -239,8 +239,12 @@ function note(text, cls = 'muted', outcome = false) {
   if (mode === 'list' && listStatus?.isConnected) say(listStatus, text ?? '', cls)
 }
 
-/** A background read's own line, never over an outcome. */
-const readNote = (text, cls) => { if (!listNote?.outcome) note(text, cls) }
+/** A background read's own line. Over a retained outcome both are shown, and the outcome stays stored: the next
+ *  successful read shows it alone again. */
+function readNote(text, cls) {
+  if (!listNote?.outcome) return note(text, cls)
+  if (mode === 'list' && listStatus?.isConnected) say(listStatus, `${listNote.text} ${text}`, cls)
+}
 
 function renderList() {
   listStatus = null
