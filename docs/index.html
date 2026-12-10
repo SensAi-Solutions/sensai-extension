@@ -16,8 +16,9 @@
 <body>
 <h1>Le panneau Sens&nbsp;Ai de votre registre</h1>
 <p>Chaque demande que votre agent Sens&nbsp;Ai prend pour l’équipe (un appel, un message) s’ajoute en une ligne dans le
-registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du registre dans Chrome, reconnaît la ligne que
-vous sélectionnez et vous propose « Ouvrir la conversation » et « Résoudre le fil ».</p>
+registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du registre dans Chrome, s’ouvre sur la liste
+« À traiter » : les clients dont un message a été transmis à l’équipe et n’est pas encore traité, avec « Ouvrir » et
+« Résoudre ».</p>
 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
@@ -30,19 +31,39 @@ vous sélectionnez et vous propose « Ouvrir la conversation » et « Résoudre 
 </ol>
 <p class="note">Un Chrome géré par une entreprise peut interdire les extensions non empaquetées : demandez alors à votre service informatique de l’autoriser.</p>
 
+<h3>Mettre à jour le panneau (depuis la version 0.1)</h3>
+<ol>
+  <li>Téléchargez le nouveau fichier <a href="sensai-registre.zip">sensai-registre.zip</a>, décompressez-le et remplacez le contenu du dossier choisi à l’installation par les fichiers décompressés.</li>
+  <li>Ouvrez <code>chrome://extensions</code> et cliquez sur ↻ (Actualiser) sur la carte « Sens Ai — registre ».</li>
+  <li>Rechargez l’onglet du registre.</li>
+</ol>
+
 <h2>2. Se connecter</h2>
 <p>Connectez-vous avec l’adresse e-mail et le <strong>mot de passe</strong> de votre compte Sens&nbsp;Ai. Le panneau garde la
 session jusqu’à ce que vous quittiez Chrome ; « Se déconnecter » l’efface de ce navigateur seulement. Sur un poste partagé,
 déconnectez-vous en partant.</p>
 
 <h2>3. Utiliser le panneau</h2>
+<h3>La liste « À traiter »</h3>
 <ul>
-  <li>Ouvrez le registre et cliquez sur une ligne : le panneau affiche « Demande Sens Ai — ligne … ».</li>
-  <li>« Ouvrir la conversation » ouvre l’échange complet dans votre boîte de réception Sens&nbsp;Ai.</li>
-  <li>« Résoudre le fil… » vous demande de confirmer en nommant le client, puis clôt tous les échanges de ce client.</li>
-  <li>Si le fil de la ligne est déjà résolu, le panneau l’indique et ne propose plus de le résoudre.</li>
+  <li>Ouvrez le registre puis le panneau : il affiche « À traiter », les clients dont un message a été transmis à l’équipe et n’est pas encore traité, le plus récent en haut.</li>
+  <li>Pour chaque client : son nom, l’heure de son dernier message, le canal, le début de sa demande et, s’il y a lieu, la personne qui l’a pris en charge.</li>
+  <li>« Ouvrir » ouvre la conversation dans votre boîte de réception Sens&nbsp;Ai.</li>
+  <li>« Résoudre » vous demande de confirmer en nommant le client, puis clôt tous les échanges de ce client : il sort de la liste. Ce bouton n’apparaît que pour les clients que votre compte peut résoudre.</li>
+  <li>Si le client a écrit, ou a été pris en charge, pendant que vous confirmiez, rien n’est résolu : le panneau vous le dit et relit la liste.</li>
+  <li>Une demande arrivée après une résolution revient dans la liste.</li>
+  <li>La liste se relit seule chaque minute. « Actualiser » la relit, « Voir plus » affiche les clients suivants ; une relecture attend au moins 15 secondes après la précédente.</li>
+  <li>Les lignes que vous ajoutez vous-même au registre n’apparaissent pas dans la liste.</li>
+</ul>
+<h3>Une ligne du registre</h3>
+<ul>
+  <li>Cliquez sur une ligne du registre : le panneau affiche « Demande Sens Ai — ligne … », avec « Ouvrir », « Résoudre le fil… » et « ← Retour à la liste ». La ligne déjà sélectionnée quand le panneau s’ouvre laisse la liste affichée : cliquez sur une autre ligne.</li>
+  <li>Si la demande de ce client a déjà été traitée, « Résoudre le fil… » l’indique (« Plus rien à traiter pour ce client ») et ne propose pas de résoudre.</li>
   <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
-  <li>Gardez au plus deux onglets de boîte de réception Sens&nbsp;Ai ouverts en même temps par établissement.</li>
+</ul>
+<h3>Bon usage</h3>
+<ul>
+  <li>Gardez au plus deux onglets de boîte de réception Sens&nbsp;Ai visibles par établissement, chacun sur une seule page : ne faites pas défiler la liste des conversations jusqu’en bas, ce qui en charge d’autres. Au-delà, la boîte et le panneau peuvent répondre « trop de requêtes ».</li>
   <li>Le panneau fait au plus quelques recherches par minute : si un message vous demande de patienter, attendez une minute.</li>
 </ul>
 
