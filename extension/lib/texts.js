@@ -6,7 +6,7 @@ export const T = {
   badCredentials: 'Adresse ou mot de passe incorrect.',
   tooManyLogins: 'Trop de tentatives, patientez une minute.',
   network: 'Connexion impossible, réessayez dans un instant.',
-  openSheet: 'Ouvrez votre registre Google Sheets dans cet onglet.',
+  openSheet: 'Ouvrez votre registre Google Sheets dans cet onglet. S’il est déjà ouvert, rechargez la page.',
   pickRow: 'Sélectionnez une ligne du registre.',
   oneRow: 'Sélectionnez une seule ligne.',
   notRegister: 'Cet onglet n’est pas un registre Sens\u00a0Ai.',

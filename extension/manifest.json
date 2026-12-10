@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sens Ai — registre",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Affiche la demande Sens Ai de la ligne sélectionnée dans votre registre Google Sheets, et permet de résoudre son fil.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "storage"],

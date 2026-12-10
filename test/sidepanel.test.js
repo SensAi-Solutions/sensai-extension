@@ -84,6 +84,16 @@ describe('sign-in', () => {
 })
 
 describe('selection', () => {
+  it('a register tab opened before the install has no content script: the panel says to reload it (live test 12-10)', async () => {
+    const env = fakeChrome('jwt')
+    vi.stubGlobal('fetch', vi.fn())
+    await loadPanel(env)
+    env.ports.at(-1).drop() // Chrome injects no manifest content script into tabs already open: nothing answers
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view().textContent).toContain('rechargez la page')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('the previous row’s actions disappear as soon as another row is selected, before the debounce', async () => {
     const env = fakeChrome('jwt')
     vi.stubGlobal('fetch', vi.fn(async () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })))
