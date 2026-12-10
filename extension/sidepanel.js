@@ -179,7 +179,8 @@ function renderRequest(ticket, req) {
 // --- « Résoudre le fil… »: the thread read at the click, a named confirmation, then the runtime's resolve ------------
 
 /** The sheet's selection as it is NOW, asked through the port (owner choice B, Codex extension r1 #2); null when the
- *  sheet does not answer in time. Port messages keep their order, so no older selection can arrive after it. */
+ *  sheet does not answer in time. The decision rests on the answer's own state (read by the content script when it
+ *  handles the check) and on the ticket, never on message order. */
 function selectionNow() {
   const p = port
   if (!p) return Promise.resolve(null)

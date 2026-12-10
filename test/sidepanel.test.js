@@ -16,7 +16,7 @@ function fakeChrome(initialToken) {
       connect: () => {
         const msg = []; const disc = []
         const port = { posted: [], postMessage(m) { this.posted.push(m) }, disconnect() {}, onMessage: { addListener: (f) => msg.push(f) },
-          onDisconnect: { addListener: (f) => disc.push(f) }, push: (m) => msg.forEach((f) => f(m)) }
+          onDisconnect: { addListener: (f) => disc.push(f) }, push: (m) => msg.forEach((f) => f(m)), drop: () => disc.forEach((f) => f()) }
         ports.push(port)
         return port
       },
@@ -157,7 +157,7 @@ describe('« Résoudre » reads the sheet’s selection again before resolving (
     view().querySelector('button.danger').click() // « Résoudre »
     await vi.advanceTimersByTimeAsync(0)
     const check = port.posted.find((m) => m.type === 'check')
-    return { f, port, check }
+    return { env, f, port, check }
   }
 
   it('the same row still selected (another cell of it) ⇒ resolved, and only after the sheet answered', async () => {
@@ -181,6 +181,40 @@ describe('« Résoudre » reads the sheet’s selection again before resolving (
     expect(resolves(f)).toHaveLength(0)
     expect(view().textContent).toContain('rien n’a été résolu')
     expect(view().querySelector('button.danger').disabled).toBe(false)
+    expect(view().querySelector('button.secondary').disabled).toBe(false)
+  })
+
+  it('the poll moved the panel to another row before the answer came: even a matching answer resolves nothing', async () => {
+    const { f, port, check } = await confirmShownThenYes()
+    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
+    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' }) // back on row 9 meanwhile
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(0)
+  })
+
+  it('an answer to another check id is ignored; the right one resolves', async () => {
+    const { f, port, check } = await confirmShownThenYes()
+    port.push({ type: 'checked', id: check.id + 1, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(0)
+    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(1)
+  })
+
+  it('the sheet’s port closes, or the receptionist signs out, while waiting ⇒ nothing resolved', async () => {
+    const a = await confirmShownThenYes()
+    a.port.drop()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolves(a.f)).toHaveLength(0)
+    expect(view().textContent).toContain('Ouvrez votre registre')
+    const b = await confirmShownThenYes()
+    await b.env.chrome.storage.session.remove('token')
+    await vi.advanceTimersByTimeAsync(0)
+    b.port.push({ type: 'checked', id: b.check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolves(b.f)).toHaveLength(0)
+    expect(view().querySelector('form')).not.toBeNull()
   })
 
   it('no answer from the sheet ⇒ nothing resolved; a late answer to that check changes nothing', async () => {
