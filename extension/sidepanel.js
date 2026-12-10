@@ -3,7 +3,7 @@
 // and « Résoudre le fil… »; the client's name and the thread's state are read only at that click. Text only (textContent),
 // never parsed HTML. Every answer is shown only if its ticket is still current (token, tab and selection unchanged).
 import { parseNameBox } from './lib/selection.js'
-import { createSession, maskIdentifier } from './lib/session.js'
+import { createSession, maskIdentifier, decideResolve } from './lib/session.js'
 import { login, lookup, threadOf, resolveThread, conversationUrl } from './lib/api.js'
 import { T } from './lib/texts.js'
 
@@ -17,6 +17,7 @@ let tabId = null
 let port = null
 let debounce = null
 let expiredNotice = false
+let bindSeq = 0
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -91,9 +92,12 @@ function disconnect() {
 async function bindActiveTab() {
   disconnect()
   session.invalidate()
+  if (!token) return // signed out: the sign-in form stays as it is (typed e-mail, « session expirée » notice)
+  const mine = ++bindSeq
   const [tab] = await chrome.tabs.query({ active: true, windowId })
+  if (mine !== bindSeq || !token) return // a newer bind (or a sign-out) took over meanwhile
+  disconnect()
   tabId = tab?.id ?? null
-  if (!token) return renderLogin('')
   message(T.openSheet)
   if (tabId === null) return
   let p
@@ -111,12 +115,19 @@ async function bindActiveTab() {
 }
 
 chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) void bindActiveTab() })
-chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.status === 'complete') void bindActiveTab() })
+// a navigation of the bound tab: only when its port is gone (« complete » also fires for frames loading inside Sheets)
+chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.status === 'complete' && port === null) void bindActiveTab() })
 
 // --- a selection: one lookup, the row recognised or not ------------------------------------------------------------
 
+const rowKey = (m, sel) => (sel.kind === 'row' ? `${m.spreadsheetId}#${m.gid}#${sel.row}` : null)
+
 function onSelection(m) {
   if (!m || m.type !== 'selection') return
+  // moving within the row already shown asks nothing again (each lookup is a Google read) and keeps a confirmation open
+  const key = rowKey(m, parseNameBox(m.nameBox))
+  if (key && session.sameRow(key)) return
+  session.forgetRow() // another row (A → B → A within the debounce must look A up again)
   clearTimeout(debounce)
   const ticket = session.ticket() // a newer selection voids every older answer at once
   debounce = setTimeout(() => { void handle(m, ticket) }, DEBOUNCE_MS)
@@ -128,14 +139,17 @@ async function handle(m, ticket) {
   if (typeof m.spreadsheetId !== 'string' || !Number.isSafeInteger(m.gid)) return message(T.openSheet)
   if (session.isNotRegister(m.spreadsheetId, m.gid)) return message(T.notRegister)
   const sel = parseNameBox(m.nameBox)
+  session.forgetRow()
   if (sel.kind === 'multi') return message(T.oneRow)
   if (sel.kind !== 'row') return message(T.pickRow)
   if (!session.allowLookup()) return message(T.tooMany, 'error')
+  session.showRow(rowKey(m, sel))
   message(T.looking)
   const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
   if (!session.isCurrent(ticket)) return
   if (r.kind === 'ok') return renderRequest(ticket, { row: sel.row, botId: r.botId, conversationId: r.conversationId })
   if (r.kind === 'not_a_request') return message(T.noRequest)
+  session.forgetRow() // a failed lookup can be asked again by coming back to the row
   if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
   if (r.kind === 'unreachable') return message(T.unreachable, 'error')
   if (r.kind === 'rate') return message(T.tooMany, 'error')
@@ -165,9 +179,9 @@ async function startResolve(ticket, req, button, status) {
   if (r.kind === 'rate') return say(status, T.tooMany, 'error')
   if (r.kind === 'gone') return say(status, T.gone, 'error')
   if (r.kind !== 'ok') return say(status, T.network, 'error')
-  // the thread must be the one of the register's agent (the lookup's), else the row does not name a Sens Ai request
-  if (r.item.botId !== req.botId) return say(status, T.noRequest, 'error')
-  if (r.item.status === 'resolved') return say(status, T.alreadyResolved, 'muted')
+  const decision = decideResolve(r.item, req)
+  if (decision === 'mismatch') return say(status, T.noRequest, 'error')
+  if (decision === 'already_resolved') return say(status, T.alreadyResolved, 'muted')
   confirmResolve(ticket, req, r.item)
 }
 

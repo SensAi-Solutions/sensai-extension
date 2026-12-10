@@ -7,10 +7,11 @@ let timer = null
 let last = ''
 
 function state() {
-  const sid = (location.pathname.match(/^\/spreadsheets\/d\/([A-Za-z0-9_-]{20,100})(?:\/|$)/) || [])[1] || null
+  const sid = (location.pathname.match(/^\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{20,100})(?:\/|$)/) || [])[1] || null
   const g = `${location.hash}&${location.search}`.match(/[#?&]gid=(\d{1,10})(?:&|$)/)
+  const gid = g && Number(g[1]) <= 2147483647 ? Number(g[1]) : null
   const box = document.getElementById('t-name-box')
-  return { spreadsheetId: sid, gid: g ? Number(g[1]) : null, nameBox: box && typeof box.value === 'string' ? box.value.slice(0, 64) : null }
+  return { spreadsheetId: sid, gid, nameBox: box && typeof box.value === 'string' ? box.value.slice(0, 64) : null }
 }
 
 function tick() {

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { parseNameBox, spreadsheetIdOf, gidOf } from '../extension/lib/selection.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseNameBox, spreadsheetIdOf, gidOf, SPREADSHEET_PATH_RE, GID_RE } from '../extension/lib/selection.js'
 
 describe('parseNameBox', () => {
   it('one cell, one row range, a whole row ⇒ that row', () => {
@@ -21,9 +23,18 @@ describe('spreadsheetIdOf / gidOf', () => {
     expect(spreadsheetIdOf('/spreadsheets/d/1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g/edit')).toBe('1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g')
     expect(spreadsheetIdOf('/document/d/1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g/edit')).toBeNull()
     expect(spreadsheetIdOf('/spreadsheets/d/short/edit')).toBeNull()
+    expect(spreadsheetIdOf('/spreadsheets/u/1/d/1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g/edit')).toBe('1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g')
     expect(gidOf('#gid=42', '')).toBe(42)
     expect(gidOf('', '?gid=0&fvid=3')).toBe(0)
     expect(gidOf('#gid=abc', '')).toBeNull()
     expect(gidOf('', '')).toBeNull()
+    expect(gidOf('#gid=9999999999', '')).toBeNull()
+  })
+
+  it('content.js (a classic script) carries the SAME patterns as the library', () => {
+    const src = readFileSync(join(import.meta.dirname, '../extension/content.js'), 'utf8')
+    expect(src).toContain(SPREADSHEET_PATH_RE.source)
+    expect(src).toContain(GID_RE.source)
+    expect(src).toContain('2147483647')
   })
 })

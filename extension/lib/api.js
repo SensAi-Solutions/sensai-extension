@@ -33,8 +33,9 @@ export const lookup = (f, token, q) => guard(async () => {
   const { status, data } = await call(f, '/api/registre/lookup', { method: 'POST', token, body: q })
   if (status === 401) return { kind: 'expired' }
   if (status === 403) return { kind: 'forbidden' }
-  if (status === 404) return { kind: 'not_a_register' }
-  if (status === 409) return { kind: 'unreachable' }
+  // a 404 / 409 counts only with its closed code: an unmatched route's 404 must never be remembered as « not a register »
+  if (status === 404 && data?.code === 'not_a_register') return { kind: 'not_a_register' }
+  if (status === 409 && data?.code === 'register_unreachable') return { kind: 'unreachable' }
   if (status === 429) return { kind: 'rate' }
   if (status !== 200) return { kind: 'error' }
   if (data?.state === 'not_a_request') return { kind: 'not_a_request' }
@@ -70,7 +71,7 @@ export const resolveThread = (f, token, botId, threadId) => guard(async () => {
   const { status, data } = await call(f, `/api/bots/${botId}/contact-threads/${threadId}/resolve`, { method: 'POST', token })
   if (status === 200) return { kind: 'ok' }
   if (status === 401) return { kind: 'expired' }
-  if (status === 403 || status === 404 || status === 409) {
+  if (status === 402 || status === 403 || status === 404 || status === 409) {
     const text = typeof data?.error === 'string' && data.error.length <= 200 ? data.error : null
     return { kind: 'refused', message: text }
   }

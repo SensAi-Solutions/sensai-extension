@@ -36,8 +36,10 @@ describe('lookup', () => {
     expect(await lookup(s.f, 'jwt', q)).toEqual({ kind: 'ok', botId: 'bot-1', conversationId: 'c_1' })
     expect(s.calls[0].init.headers.authorization).toBe('Bearer jwt')
     expect(JSON.parse(s.calls[0].init.body)).toEqual(q)
-    const cases = [[[200, { state: 'not_a_request' }], 'not_a_request'], [[401, {}], 'expired'], [[404, {}], 'not_a_register'],
-      [[409, {}], 'unreachable'], [[429, {}], 'rate'], [[503, {}], 'error'], [[403, {}], 'forbidden'], [[200, { state: 'ok', botId: '../x', conversationId: 'c' }], 'error']]
+    const cases = [[[200, { state: 'not_a_request' }], 'not_a_request'], [[401, {}], 'expired'],
+      [[404, { code: 'not_a_register' }], 'not_a_register'], [[404, { error: 'Not Found' }], 'error'],
+      [[409, { code: 'register_unreachable' }], 'unreachable'], [[409, {}], 'error'],
+      [[429, {}], 'rate'], [[503, {}], 'error'], [[403, {}], 'forbidden'], [[200, { state: 'ok', botId: '../x', conversationId: 'c' }], 'error']]
     for (const [answer, kind] of cases) expect((await lookup(server(answer).f, 'jwt', q)).kind).toBe(kind)
   })
 })
@@ -66,6 +68,7 @@ describe('resolveThread', () => {
     expect(await resolveThread(server([409, { error: 'Ce fil vient d’être pris en charge par un autre conseiller' }]).f, 'jwt', 'bot-1', 't-1'))
       .toEqual({ kind: 'refused', message: 'Ce fil vient d’être pris en charge par un autre conseiller' })
     expect(await resolveThread(server([404, { error: 'x'.repeat(300) }]).f, 'jwt', 'bot-1', 't-1')).toEqual({ kind: 'refused', message: null })
+    expect(await resolveThread(server([402, { error: 'Abonnement inactif' }]).f, 'jwt', 'bot-1', 't-1')).toEqual({ kind: 'refused', message: 'Abonnement inactif' })
     expect((await resolveThread(server([401, {}]).f, 'jwt', 'bot-1', 't-1')).kind).toBe('expired')
     expect((await resolveThread(server().f, 'jwt', 'bot/1', 't-1')).kind).toBe('error')
   })

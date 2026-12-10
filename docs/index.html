@@ -26,12 +26,13 @@ vous sélectionnez et vous propose « Ouvrir la conversation » et « Résoudre 
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
+  <li>Rechargez l’onglet du registre s’il était déjà ouvert (après une installation ou une mise à jour, Chrome n’active pas le panneau dans les onglets déjà ouverts).</li>
 </ol>
 <p class="note">Un Chrome géré par une entreprise peut interdire les extensions non empaquetées : demandez alors à votre service informatique de l’autoriser.</p>
 
 <h2>2. Se connecter</h2>
 <p>Connectez-vous avec l’adresse e-mail et le <strong>mot de passe</strong> de votre compte Sens&nbsp;Ai. Le panneau garde la
-session jusqu’à la fermeture de Chrome ; « Se déconnecter » l’efface de ce navigateur seulement. Sur un poste partagé,
+session jusqu’à ce que vous quittiez Chrome ; « Se déconnecter » l’efface de ce navigateur seulement. Sur un poste partagé,
 déconnectez-vous en partant.</p>
 
 <h2>3. Utiliser le panneau</h2>
@@ -41,19 +42,21 @@ déconnectez-vous en partant.</p>
   <li>« Résoudre le fil… » vous demande de confirmer en nommant le client, puis clôt tous les échanges de ce client.</li>
   <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
   <li>Gardez au plus deux onglets de boîte de réception Sens&nbsp;Ai ouverts en même temps par établissement.</li>
+  <li>Le panneau fait au plus quelques recherches par minute : si un message vous demande de patienter, attendez une minute.</li>
 </ul>
 
 <h2>4. Les règles du registre</h2>
 <ul>
-  <li><strong>Ne triez pas l’onglet « Registre »</strong> : utilisez « Données → Vues filtrées ». L’onglet est protégé ; un tri y est refusé sans message.</li>
-  <li>Ne supprimez pas une ligne : videz-la si besoin. Ne modifiez pas la colonne A (« ID Sens Ai »).</li>
+  <li><strong>Ne triez pas l’onglet « Registre »</strong> : utilisez « Données → Vues filtrées ». L’onglet est protégé : seuls le robot Sens&nbsp;Ai et le compte Google <strong>propriétaire du fichier</strong> peuvent le modifier. Avec un autre compte, un tri ou une modification est refusé, parfois sans message ; avec le compte propriétaire, un tri est accepté et mélange le registre.</li>
+  <li>Ne supprimez pas une ligne : videz-la si besoin (avec le compte propriétaire). Ne modifiez pas la colonne A (« ID Sens Ai »).</li>
   <li>Vos propres notes vont dans un autre onglet du même fichier.</li>
   <li>Le fichier doit rester partagé en écriture avec le robot Sens&nbsp;Ai : <code>sensai-registre@sensai-production.iam.gserviceaccount.com</code>. Un Google Workspace qui interdit le partage hors de l’entreprise doit autoriser cette adresse.</li>
 </ul>
 
 <h2>5. Effacer les données d’une personne</h2>
 <p class="warn">Quand une personne demande l’effacement de ses données, attendez <strong>70 minutes après avoir reçu sa
-demande</strong>, puis videz toutes ses lignes du registre. Ne vous fiez pas à la colonne « Reçu le » : elle donne le début de
+demande</strong>, puis videz toutes ses lignes du registre, <strong>connecté avec le compte Google propriétaire du fichier</strong>
+(un autre compte ne peut pas modifier l’onglet protégé). Vérifiez ensuite que les lignes sont bien vides. Ne vous fiez pas à la colonne « Reçu le » : elle donne le début de
 la conversation, pas l’arrivée de la ligne. Si la personne recontacte votre établissement plus tard, une nouvelle ligne
 apparaît : c’est normal.</p>
 

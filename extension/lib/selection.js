@@ -21,15 +21,19 @@ export function parseNameBox(value) {
   return { kind: 'none' }
 }
 
-/** The spreadsheet id of a Google Sheets URL path, or null. */
+// content.js (a classic script) repeats these two patterns verbatim — a test pins that they match.
+export const SPREADSHEET_PATH_RE = /^\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{20,100})(?:\/|$)/
+export const GID_RE = /[#?&]gid=(\d{1,10})(?:&|$)/
+
+/** The spreadsheet id of a Google Sheets URL path (a multi-account `/u/N/` path too), or null. */
 export function spreadsheetIdOf(pathname) {
-  const m = typeof pathname === 'string' ? pathname.match(/^\/spreadsheets\/d\/([A-Za-z0-9_-]{20,100})(?:\/|$)/) : null
+  const m = typeof pathname === 'string' ? pathname.match(SPREADSHEET_PATH_RE) : null
   return m ? m[1] : null
 }
 
 /** The tab (gid) of a Google Sheets URL, from its hash or query; null when absent. */
 export function gidOf(hash, search) {
-  const m = `${hash || ''}&${search || ''}`.match(/[#?&]gid=(\d{1,10})(?:&|$)/)
+  const m = `${hash || ''}&${search || ''}`.match(GID_RE)
   if (!m) return null
   const n = Number(m[1])
   return Number.isSafeInteger(n) && n <= 2147483647 ? n : null
