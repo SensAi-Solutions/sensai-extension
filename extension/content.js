@@ -36,7 +36,12 @@ chrome.runtime.onConnect.addListener((p) => {
   port = p
   last = ''
   timer = setInterval(tick, 300)
-  p.onMessage.addListener((m) => { if (m && m.type === 'current') { last = ''; tick() } })
+  p.onMessage.addListener((m) => {
+    if (port !== p || !m) return
+    if (m.type === 'current') { last = ''; tick() }
+    // « Résoudre » asks for the selection as it is NOW: the 300 ms poll may not have seen a row change yet (owner choice B)
+    else if (m.type === 'check' && Number.isSafeInteger(m.id)) try { p.postMessage({ type: 'checked', id: m.id, ...state() }) } catch { stop() }
+  })
   p.onDisconnect.addListener(() => { if (port === p) stop() })
   tick()
 })

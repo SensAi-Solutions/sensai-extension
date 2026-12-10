@@ -26,4 +26,5 @@ export const T = {
   yes: 'Résoudre', no: 'Annuler', resolving: 'Résolution…',
   resolved: 'Fil résolu.',
   resolveFailed: 'La résolution a échoué. Réessayez.',
+  selectionChanged: 'La sélection du registre a changé ou n’a pas pu être relue : rien n’a été résolu.',
 }

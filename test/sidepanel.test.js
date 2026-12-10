@@ -130,3 +130,66 @@ describe('selection', () => {
     expect(view().querySelector('a')).not.toBeNull()
   })
 })
+
+describe('« Résoudre » reads the sheet’s selection again before resolving (owner choice B, Codex extension r1 #2)', () => {
+  const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
+  const api = () => vi.fn(async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
+    if (u.includes('/api/inbox?')) {
+      return json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status: 'open', displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })
+    }
+    if (u.endsWith('/resolve')) return json(200, { ok: true })
+    return json(500, {})
+  })
+  const resolves = (f) => f.mock.calls.filter(([u]) => String(u).endsWith('/resolve'))
+  async function confirmShownThenYes() {
+    const env = fakeChrome('jwt')
+    const f = api()
+    vi.stubGlobal('fetch', f)
+    await loadPanel(env)
+    const port = env.ports.at(-1)
+    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(600)
+    view().querySelector('button.primary').click() // « Résoudre le fil… »
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view().textContent).toContain('Mme Durand')
+    view().querySelector('button.danger').click() // « Résoudre »
+    await vi.advanceTimersByTimeAsync(0)
+    const check = port.posted.find((m) => m.type === 'check')
+    return { f, port, check }
+  }
+
+  it('the same row still selected (another cell of it) ⇒ resolved, and only after the sheet answered', async () => {
+    const { f, port, check } = await confirmShownThenYes()
+    expect(check).toBeDefined()
+    expect(resolves(f)).toHaveLength(0)
+    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'D9' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(1)
+    expect(view().textContent).toContain('Fil résolu.')
+  })
+
+  it.each([
+    ['another row of the tab', { spreadsheetId: sid, gid: 7, nameBox: 'A10' }],
+    ['the same row of another tab', { spreadsheetId: sid, gid: 8, nameBox: 'A9' }],
+    ['several rows', { spreadsheetId: sid, gid: 7, nameBox: 'A9:A10' }],
+  ])('%s, not yet polled ⇒ nothing resolved, the receptionist is told', async (_label, now) => {
+    const { f, port, check } = await confirmShownThenYes()
+    port.push({ type: 'checked', id: check.id, ...now })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(0)
+    expect(view().textContent).toContain('rien n’a été résolu')
+    expect(view().querySelector('button.danger').disabled).toBe(false)
+  })
+
+  it('no answer from the sheet ⇒ nothing resolved; a late answer to that check changes nothing', async () => {
+    const { f, port, check } = await confirmShownThenYes()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolves(f)).toHaveLength(0)
+    expect(view().textContent).toContain('rien n’a été résolu')
+    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolves(f)).toHaveLength(0)
+  })
+})

@@ -11,6 +11,7 @@ const view = document.getElementById('view')
 const signout = document.getElementById('signout')
 const session = createSession()
 const DEBOUNCE_MS = 600
+const CHECK_TIMEOUT_MS = 1500
 let token = null
 let windowId = null
 let tabId = null
@@ -18,6 +19,8 @@ let port = null
 let debounce = null
 let expiredNotice = false
 let bindSeq = 0
+let checkSeq = 0
+let checkWaiter = null // the one « check » in flight: { id, finish }
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -106,7 +109,10 @@ async function bindActiveTab() {
   let p
   try { p = chrome.tabs.connect(tabId, { name: 'registre' }) } catch { return }
   port = p
-  p.onMessage.addListener((m) => { if (port === p) onSelection(m) })
+  p.onMessage.addListener((m) => {
+    if (port !== p) return
+    if (m?.type === 'checked') { if (checkWaiter && m.id === checkWaiter.id) checkWaiter.finish(m) } else onSelection(m)
+  })
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError // a tab without a register: no content script answers
     if (port !== p) return
@@ -151,7 +157,7 @@ async function handle(m, ticket) {
   message(T.looking)
   const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
   if (!session.isCurrent(ticket)) return
-  if (r.kind === 'ok') return renderRequest(ticket, { row: sel.row, botId: r.botId, conversationId: r.conversationId })
+  if (r.kind === 'ok') return renderRequest(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
   if (r.kind === 'not_a_request') return message(T.noRequest)
   session.forgetRow() // a failed lookup can be asked again by coming back to the row
   if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
@@ -171,6 +177,20 @@ function renderRequest(ticket, req) {
 }
 
 // --- « Résoudre le fil… »: the thread read at the click, a named confirmation, then the runtime's resolve ------------
+
+/** The sheet's selection as it is NOW, asked through the port (owner choice B, Codex extension r1 #2); null when the
+ *  sheet does not answer in time. Port messages keep their order, so no older selection can arrive after it. */
+function selectionNow() {
+  const p = port
+  if (!p) return Promise.resolve(null)
+  return new Promise((done) => {
+    const id = ++checkSeq
+    const finish = (s) => { if (checkWaiter?.id === id) checkWaiter = null; clearTimeout(timer); done(s) }
+    const timer = setTimeout(() => finish(null), CHECK_TIMEOUT_MS)
+    checkWaiter = { id, finish }
+    try { p.postMessage({ type: 'check', id }) } catch { finish(null) }
+  })
+}
 
 async function startResolve(ticket, req, button, status) {
   if (!session.isCurrent(ticket)) return
@@ -194,21 +214,23 @@ function confirmResolve(ticket, req, item) {
   const yes = el('button', { type: 'button', class: 'danger', text: T.yes })
   const no = el('button', { type: 'button', class: 'secondary', text: T.no })
   const status = el('p', { role: 'status' })
+  const retry = (text) => { yes.disabled = false; no.disabled = false; yes.textContent = T.yes; say(status, text, 'error') }
   no.addEventListener('click', () => { if (session.isCurrent(ticket)) renderRequest(ticket, req) })
   yes.addEventListener('click', async () => {
     if (!session.isCurrent(ticket)) return
     yes.disabled = true
     no.disabled = true
     yes.textContent = T.resolving
+    // the row selected NOW must still be the row shown: a change the poll has not seen yet resolves nothing
+    const now = await selectionNow()
+    if (!session.isCurrent(ticket)) return
+    if (!now || rowKey(now, parseNameBox(now.nameBox)) !== req.key) return retry(T.selectionChanged)
     // the button carries the thread and the agent of the request SHOWN (never re-read at the click)
     const r = await resolveThread(fetch, token, item.botId, item.threadId)
     if (!session.isCurrent(ticket)) return
     if (r.kind === 'expired') return expire()
     if (r.kind === 'ok') return render(el('h2', { text: T.request(req.row) }), el('p', { class: 'ok', role: 'status', text: T.resolved }))
-    yes.disabled = false
-    no.disabled = false
-    yes.textContent = T.yes
-    say(status, r.kind === 'refused' && r.message ? r.message : T.resolveFailed, 'error')
+    retry(r.kind === 'refused' && r.message ? r.message : T.resolveFailed)
   })
   render(el('h2', { text: T.request(req.row) }), el('p', { text: T.confirm(name, maskIdentifier(item.strongIdentifier)) }),
     el('div', { class: 'actions' }, yes, no), status)
