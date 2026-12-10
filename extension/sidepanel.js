@@ -1,11 +1,13 @@
-// The side panel (plan sensai-solutions/docs/plans/2026-12-10-registre-panneau-l1-l2-plan.md v0.4 §3.3). Deliberately small:
-// at a selection it RECOGNISES the row (one lookup, one Google read by Sens Ai's robot) and offers « Ouvrir la conversation »
-// and « Résoudre le fil… » (or « déjà résolu »: the thread is read when the row is shown, and again at the click); the
-// client's name is shown only in the click's confirmation. Text only (textContent), never parsed HTML. Every answer is
-// shown only if its ticket is still current (token, tab and selection unchanged).
+// The side panel (plans sensai-solutions/docs/plans/2026-12-10-registre-panneau-l1-l2-plan.md v0.4 §3.3 and
+// 2026-12-10-panneau-liste-a-traiter-plan.md v0.3 lot 5, §7 n° 4, §8). Three states:
+// - LIST, the home: « À traiter », the clients whose message was passed to the team and is not handled yet, read from
+//   Sens Ai (never from the sheet), with « Ouvrir » and « Résoudre »;
+// - DETAIL: a register row selected after the first one, « Demande Sens Ai — ligne N », « Ouvrir », « Résoudre le fil… »;
+// - CONFIRM: « Résoudre » from the list or from a detail; at the final click the thread is read again and compared.
+// Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
-import { createSession, maskIdentifier, decideResolve } from './lib/session.js'
-import { login, lookup, threadOf, resolveThread, conversationUrl } from './lib/api.js'
+import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
+import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey } from './lib/api.js'
 import { T } from './lib/texts.js'
 
 const view = document.getElementById('view')
@@ -22,6 +24,22 @@ let expiredNotice = false
 let bindSeq = 0
 let checkSeq = 0
 let checkWaiter = null // the one « check » in flight: { id, finish }
+// the register reported by the bound tab, and what the panel shows of it
+let ctx = null // `<spreadsheetId>#<gid>`; null until the port's first selection
+let reg = null // { spreadsheetId, gid } of ctx
+let halted = null // { text, cls } shown instead of the list (not a register, no inbox access): nothing is read
+let mode = 'list' // 'list' | 'detail' | 'confirm'
+let confirmFrom = null // 'list' | 'detail' while mode is 'confirm'
+let list = null // the last list read with this token: { ctx, botId, items, page, hasNext }
+let listNote = null // { text, cls } under the list's title
+let listStatus = null
+// list reads: one shared minimum delay, one read at a time
+let lastReadAt = -Infinity
+let readTimer = null
+let wanted = null // 'refresh' | 'more': asked (open, tab return, a button), run as soon as the delay allows
+let reading = false
+let rateBlocked = false // after a 429: no new attempt before the next scheduled read
+let locatorBusy = false // one inbox locator read in flight
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -67,6 +85,9 @@ function renderLogin(notice) {
 async function setToken(next) {
   token = typeof next === 'string' && next ? next : null
   session.reset()
+  list = null
+  rateBlocked = false
+  leaveRegister()
   if (!token) {
     disconnect()
     renderLogin(expiredNotice ? T.expired : '')
@@ -96,9 +117,24 @@ function disconnect() {
   port = null
 }
 
+/** No register on screen any more: no list read is asked or scheduled until the next one is reported. */
+function leaveRegister() {
+  clearTimeout(debounce)
+  clearTimeout(readTimer)
+  readTimer = null
+  wanted = null
+  ctx = null
+  reg = null
+  halted = null
+  mode = 'list'
+  confirmFrom = null
+  listNote = null
+}
+
 async function bindActiveTab() {
   disconnect()
   session.invalidate()
+  leaveRegister()
   if (!token) return // signed out: the sign-in form stays as it is (typed e-mail, « session expirée » notice)
   message(T.openSheet) // nothing of the previous tab stays clickable while the new one is found
   const mine = ++bindSeq
@@ -119,6 +155,7 @@ async function bindActiveTab() {
     if (port !== p) return
     port = null
     session.invalidate()
+    leaveRegister()
     message(T.openSheet)
   })
   try { p.postMessage({ type: 'current' }) } catch { /* the disconnect handler shows the message */ }
@@ -128,72 +165,270 @@ chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) 
 // a navigation of the bound tab: only when its port is gone (« complete » also fires for frames loading inside Sheets)
 chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.status === 'complete' && port === null) void bindActiveTab() })
 
-// --- a selection: one lookup, the row recognised or not ------------------------------------------------------------
+// --- a selection: the register first, then its rows ----------------------------------------------------------------
 
 const rowKey = (m, sel) => (sel.kind === 'row' ? `${m.spreadsheetId}#${m.gid}#${sel.row}` : null)
+const registerOf = (m) => (typeof m.spreadsheetId === 'string' && Number.isSafeInteger(m.gid) ? `${m.spreadsheetId}#${m.gid}` : null)
 
 function onSelection(m) {
   if (!m || m.type !== 'selection') return
-  // moving within the row already shown asks nothing again (each lookup is a Google read) and keeps a confirmation open
-  const key = rowKey(m, parseNameBox(m.nameBox))
+  const sel = parseNameBox(m.nameBox)
+  const here = registerOf(m)
+  // another register (spreadsheet or tab) is handled BEFORE any rule that ignores a selection (plan §8 n° 1)
+  if (here === null || here !== ctx) return enterRegister(m, here, sel)
+  if (halted) return
+  if (mode === 'confirm' && confirmFrom === 'list') return // a list confirmation ignores row changes (plan §7 n° 4)
+  // moving within the row already taken in asks nothing again (each lookup is a Google read)
+  const key = rowKey(m, sel)
   if (key && session.sameRow(key)) return
   session.forgetRow() // another row (A → B → A within the debounce must look A up again)
-  render() // the previous row's actions go at once: never a click on row 9 while row 10 is selected (Codex r1 #3)
+  // a detail's actions go at once: never a click on row 9 while row 10 is selected (Codex r1 #3); the list stays
+  if (mode !== 'list') { mode = 'detail'; render() }
   clearTimeout(debounce)
-  const ticket = session.ticket() // a newer selection voids every older answer at once
+  const ticket = session.ticket() // a newer selection voids every older row answer at once
   debounce = setTimeout(() => { void handle(m, ticket) }, DEBOUNCE_MS)
+}
+
+/** The bound tab reports a register (its first selection, or another tab of the spreadsheet): the list of this register,
+ *  without leaving it for the row selected at arrival (plan §7 n° 4: the context and the row are compared, not a flag). */
+function enterRegister(m, here, sel) {
+  session.newContext() // voids the previous register's list reads, its confirmation and its rows (plan §8 n° 1)
+  leaveRegister()
+  if (here === null) return message(T.openSheet)
+  ctx = here
+  reg = { spreadsheetId: m.spreadsheetId, gid: m.gid }
+  session.showRow(rowKey(m, sel))
+  if (session.isNotRegister(reg.spreadsheetId, reg.gid)) { halted = { text: T.notRegister, cls: 'muted' }; return renderList() }
+  // the last list of this register (same token) is shown at once, then read again when the delay allows (plan §7 n° 4)
+  if (!(list && list.ctx === ctx)) listNote = { text: T.looking, cls: 'muted' }
+  renderList()
+  requestRead('refresh')
 }
 
 async function handle(m, ticket) {
   if (!session.isCurrent(ticket)) return
   if (!token) return renderLogin('')
-  if (typeof m.spreadsheetId !== 'string' || !Number.isSafeInteger(m.gid)) return message(T.openSheet)
-  if (session.isNotRegister(m.spreadsheetId, m.gid)) return message(T.notRegister)
   const sel = parseNameBox(m.nameBox)
-  session.forgetRow()
-  if (sel.kind === 'multi') return message(T.oneRow)
-  if (sel.kind !== 'row') return message(T.pickRow)
-  if (!session.allowLookup()) return message(T.tooMany, 'error')
+  const inList = mode === 'list'
+  // in the list, only a request leaves it: any other outcome keeps the list on screen (plan §7 n° 4)
+  const tell = (text, cls = 'muted') => (inList ? note(text, cls) : rowMessage(text, cls))
+  if (sel.kind !== 'row') return inList ? undefined : rowMessage(sel.kind === 'multi' ? T.oneRow : T.pickRow)
+  if (!session.allowLookup()) return tell(T.tooMany, 'error')
   session.showRow(rowKey(m, sel))
-  message(T.looking)
+  if (!inList) message(T.looking)
   const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
   if (!session.isCurrent(ticket)) return
-  if (r.kind === 'ok') return showRequest(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
-  if (r.kind === 'not_a_request') return message(T.noRequest)
-  session.forgetRow() // a failed lookup can be asked again by coming back to the row
-  if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
-  if (r.kind === 'unreachable') return message(T.unreachable, 'error')
-  if (r.kind === 'rate') return message(T.tooMany, 'error')
-  if (r.kind === 'forbidden') return message(T.noAccess, 'error')
+  if (r.kind === 'ok') return renderDetail(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
   if (r.kind === 'expired') return expire()
-  return message(T.network, 'error')
+  if (r.kind === 'not_a_request') return tell(T.noRequest)
+  session.forgetRow() // a failed lookup can be asked again by coming back to the row
+  if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return tell(T.notRegister) }
+  if (r.kind === 'unreachable') return tell(T.unreachable, 'error')
+  if (r.kind === 'rate') return tell(T.tooMany, 'error')
+  if (r.kind === 'forbidden') return tell(T.noAccess, 'error')
+  return tell(T.network, 'error')
 }
 
-/** The thread is read as soon as the row is recognised (owner D8, 12-10): a resolved thread offers no button, a thread of
- *  another agent is no request of this register. The read brings the client's name too, but it is neither shown nor kept
- *  here: it is shown at « Résoudre le fil… » only, from the click's own read. A read that fails leaves the button. */
-async function showRequest(ticket, req) {
-  const t = await threadOf(fetch, token, req.conversationId)
-  if (!session.isCurrent(ticket)) return
-  if (t.kind === 'expired') return expire()
-  const decision = t.kind === 'ok' ? decideResolve(t.item, req) : null
-  if (decision === 'mismatch') return message(T.noRequest) // a thread of another agent: not a request of this register
-  if (decision === 'already_resolved') {
-    const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.openConversation })
-    return render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open), el('p', { class: 'muted', role: 'status', text: T.alreadyResolved }))
+// --- the list « À traiter » ------------------------------------------------------------------------------------------
+
+/** A line under the list's title (« non actualisée », a row's outcome, « Fil résolu. »). */
+function note(text, cls = 'muted') {
+  listNote = text ? { text, cls } : null
+  if (mode === 'list' && listStatus?.isConnected) say(listStatus, text ?? '', cls)
+}
+
+function renderList() {
+  listStatus = null
+  if (halted) return message(halted.text, halted.cls)
+  const shown = list && list.ctx === ctx ? list : null
+  const status = el('p', { role: 'status', class: listNote?.cls ?? 'muted', text: listNote?.text ?? '' })
+  listStatus = status
+  const refresh = el('button', { type: 'button', class: 'secondary', text: T.refresh })
+  refresh.addEventListener('click', () => requestRead('refresh', true))
+  let more = null
+  if (shown?.hasNext) {
+    more = el('button', { type: 'button', class: 'secondary', text: T.more })
+    more.addEventListener('click', () => requestRead('more', true))
   }
-  renderRequest(ticket, req)
+  let body = null
+  if (shown) body = shown.items.length ? el('ul', { class: 'items' }, ...shown.items.map(itemNode)) : el('p', { class: 'muted', text: T.nothing })
+  render(el('h2', { text: shown ? T.toHandleCount(shown.items.length, shown.hasNext) : T.toHandle }), status, body,
+    el('div', { class: 'actions' }, refresh, more))
 }
 
-function renderRequest(ticket, req) {
-  const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.openConversation })
+function itemNode(it) {
+  const meta = [it.lastUserAt !== null ? T.when(it.lastUserAt) : '', T.channel(it.channelsUsed)].filter(Boolean).join(' · ')
+  const who = it.assignedToUserId === null ? null : it.isMine ? T.takenByYou : T.takenBy(it.assignedToName || T.someone)
+  const open = el('a', { class: 'button secondary', href: conversationUrl(conversationOfKey(it.requestKey)), target: '_blank', rel: 'noopener noreferrer', text: T.open })
+  let resolve = null
+  if (mayResolve(it)) {
+    resolve = el('button', { type: 'button', class: 'primary', text: T.resolveShort })
+    resolve.addEventListener('click', () => { if (mode === 'list') openListConfirm(it) })
+  }
+  return el('li', { class: 'item' },
+    el('div', { class: 'name', text: it.displayName?.trim() || T.noName }),
+    meta ? el('div', { class: 'meta', text: meta }) : null,
+    el('p', { class: 'summary', text: it.requestSummary || it.lastUserMessageExcerpt || '' }),
+    who ? el('p', { class: 'meta', text: who }) : null,
+    el('div', { class: 'actions' }, open, resolve))
+}
+
+/** Back to the list (« ← Retour », « Annuler », after a final click), read again at once when asked. */
+function toList(noteArg = null, refresh = false) {
+  clearTimeout(debounce)
+  session.forgetRow() // « Retour » then the same row looks it up again (plan §7 n° 4)
+  session.ticket() // and the detail's answers still in flight are void
+  mode = 'list'
+  confirmFrom = null
+  listNote = noteArg
+  renderList()
+  if (refresh) requestRead('refresh')
+  else arm()
+}
+
+/** A list read is asked (open, tab return, a button): it runs once the shared delay allows. After a 429 nothing is asked
+ *  before the next scheduled read, from any button (plan §1 lot 5). */
+function requestRead(kind, byHand = false) {
+  if (rateBlocked) {
+    if (byHand) note(T.notRefreshedRate, 'error')
+    return arm()
+  }
+  if (wanted !== 'refresh') wanted = kind // a refresh restarts at page 1: it wins over « Voir plus »
+  if (byHand) note(T.refreshing, 'muted')
+  arm()
+}
+
+/** The single list-read timer: the asked read once LIST_MIN_GAP_MS has passed since the last read began, else the next
+ *  read in LIST_POLL_MS. Only while the list of a register is on screen, never while a read is in flight. */
+function arm() {
+  clearTimeout(readTimer)
+  readTimer = null
+  if (mode !== 'list' || ctx === null || halted || reading) return
+  const at = lastReadAt + (wanted ? LIST_MIN_GAP_MS : LIST_POLL_MS)
+  readTimer = setTimeout(fire, Math.max(0, at - Date.now()))
+}
+
+function fire() {
+  readTimer = null
+  if (mode !== 'list' || ctx === null || halted || reading) return
+  if (!wanted) rateBlocked = false // the scheduled read: the next attempt after a 429
+  const kind = wanted ?? 'refresh'
+  wanted = null
+  void readList(kind)
+}
+
+async function readList(kind) {
+  const t = session.listTicket()
+  const more = kind === 'more' && list?.ctx === ctx && list.hasNext ? list : null
+  reading = true
+  lastReadAt = Date.now()
+  try {
+    let botId = more?.botId
+    if (!more) {
+      // the register's agent is asked before every page 1: none is kept (plan §8 n° 4)
+      const b = await registerBot(fetch, token, reg)
+      if (!session.isListCurrent(t)) return
+      if (b.kind !== 'ok') return listFailed(b)
+      botId = b.botId
+    }
+    const page = more ? more.page + 1 : 1
+    const r = await toHandle(fetch, token, botId, page)
+    if (!session.isListCurrent(t)) return
+    if (r.kind !== 'ok') return listFailed(r)
+    if (more) {
+      const seen = new Set(more.items.map((i) => i.threadId)) // « Voir plus » never shows a client twice
+      more.items.push(...r.items.filter((i) => !seen.has(i.threadId)))
+      more.page = page
+      more.hasNext = r.hasNext
+    } else {
+      list = { ctx, botId, items: r.items, page: 1, hasNext: r.hasNext }
+    }
+    listNote = null
+    if (mode === 'list') renderList()
+  } finally {
+    reading = false
+    arm()
+  }
+}
+
+function listFailed(r) {
+  if (r.kind === 'expired') return expire()
+  if (r.kind === 'not_a_register' || r.kind === 'forbidden') {
+    if (r.kind === 'not_a_register') session.markNotRegister(reg.spreadsheetId, reg.gid)
+    halted = r.kind === 'not_a_register' ? { text: T.notRegister, cls: 'muted' } : { text: T.noAccess, cls: 'error' }
+    if (list?.ctx === ctx) list = null
+    if (mode === 'list') renderList()
+    return
+  }
+  if (r.kind === 'rate') {
+    rateBlocked = true
+    wanted = null
+    return note(T.notRefreshedRate, 'error')
+  }
+  note(T.notRefreshed, 'error') // an older runtime's answer (no echo), a network failure, a timeout: the list stays
+}
+
+// --- a row's detail ----------------------------------------------------------------------------------------------------
+
+function backButton() {
+  const b = el('button', { type: 'button', class: 'link', text: T.back })
+  b.addEventListener('click', () => toList())
+  return b
+}
+
+/** A row's outcome other than a request, from a detail: said, with the way back to the list. */
+function rowMessage(text, cls = 'muted') {
+  mode = 'detail'
+  render(el('p', { class: cls, text }), backButton())
+}
+
+/** The detail reads nothing at the selection (plan §1 lot 5): the thread is read when « Résoudre le fil… » is clicked. */
+function renderDetail(ticket, req) {
+  mode = 'detail'
+  const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.open })
   const resolve = el('button', { type: 'button', class: 'primary', text: T.resolve })
   const status = el('p', { role: 'status' })
-  resolve.addEventListener('click', () => { void startResolve(ticket, req, resolve, status) })
-  render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open, resolve), status)
+  resolve.addEventListener('click', () => { void openDetailConfirm(ticket, req, resolve, status) })
+  render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open, resolve), status, backButton())
 }
 
-// --- « Résoudre le fil… »: the thread read at the click, a named confirmation, then the runtime's resolve ------------
+/** The inbox locator, one read at a time; every read ends within api.js's delay, so the next click is never held longer. */
+async function readThread(conversationId) {
+  if (locatorBusy) return { kind: 'busy' }
+  locatorBusy = true
+  try { return await threadOf(fetch, token, conversationId) } finally { locatorBusy = false }
+}
+
+/** « Résoudre le fil… »: the thread is read to name the client and to decide (design §7 n° 3). */
+async function openDetailConfirm(ticket, req, button, status) {
+  if (!session.isCurrent(ticket)) return
+  button.disabled = true
+  say(status, T.looking, 'muted')
+  const r = await readThread(req.conversationId)
+  if (!session.isCurrent(ticket)) return
+  button.disabled = false
+  if (r.kind === 'expired') return expire()
+  if (r.kind === 'busy') return say(status, T.busy, 'error')
+  if (r.kind === 'rate') return say(status, T.tooMany, 'error')
+  if (r.kind === 'gone') return say(status, T.gone, 'error')
+  if (r.kind !== 'ok') return say(status, T.network, 'error')
+  const decision = decideResolve(r.item, req)
+  if (decision === 'mismatch') return say(status, T.noRequest, 'error') // a thread of another agent: not a request of this register
+  if (decision === 'nothing') return say(status, T.nothingToHandle, 'muted')
+  if (decision === 'not_yours') return say(status, T.notYours, 'error')
+  confirmResolve({ from: 'detail', ticket, req, shown: r.item, conversationId: req.conversationId })
+}
+
+// --- the confirmation and its final click -----------------------------------------------------------------------------
+
+/** « Résoudre » on a list item: the confirmation names the client from the list, nothing is read before the final click. */
+function openListConfirm(it) {
+  // a lookup started before must not move to a detail mid-confirmation; moving within that row later looks it up again
+  clearTimeout(debounce)
+  session.forgetRow()
+  session.ticket()
+  confirmResolve({ from: 'list', ticket: session.listTicket(), shown: it, conversationId: conversationOfKey(it.requestKey) })
+}
 
 /** The sheet's selection as it is NOW, asked through the port (owner choice B, Codex extension r1 #2); null when the
  *  sheet does not answer in time. The decision rests on the answer's own state (read by the content script when it
@@ -210,49 +445,63 @@ function selectionNow() {
   })
 }
 
-async function startResolve(ticket, req, button, status) {
-  if (!session.isCurrent(ticket)) return
-  button.disabled = true
-  say(status, T.looking, 'muted')
-  const r = await threadOf(fetch, token, req.conversationId)
-  if (!session.isCurrent(ticket)) return
-  button.disabled = false
-  if (r.kind === 'expired') return expire()
-  if (r.kind === 'rate') return say(status, T.tooMany, 'error')
-  if (r.kind === 'gone') return say(status, T.gone, 'error')
-  if (r.kind !== 'ok') return say(status, T.network, 'error')
-  const decision = decideResolve(r.item, req)
-  if (decision === 'mismatch') return say(status, T.noRequest, 'error')
-  if (decision === 'already_resolved') return say(status, T.alreadyResolved, 'muted')
-  confirmResolve(ticket, req, r.item)
+function drop(threadId) {
+  if (list) list.items = list.items.filter((i) => i.threadId !== threadId)
 }
 
-function confirmResolve(ticket, req, item) {
-  const name = item.displayName && item.displayName.trim() ? item.displayName.trim().slice(0, 80) : T.thisClient
+function confirmResolve(c) {
+  mode = 'confirm'
+  confirmFrom = c.from
+  // a list confirmation lives as long as its register, token and tab; a detail's as long as its row (lib/session.js)
+  const current = () => (c.from === 'list' ? session.isListCurrent(c.ticket) : session.isCurrent(c.ticket))
+  const shown = c.shown
+  const name = shown.displayName && shown.displayName.trim() ? shown.displayName.trim().slice(0, 80) : T.thisClient
   // the inbox names a client known only by its e-mail / phone with that identifier: its masked end would repeat it
-  const mask = item.displayName?.trim() === item.strongIdentifier?.trim() ? '' : maskIdentifier(item.strongIdentifier)
+  const mask = shown.displayName?.trim() === shown.strongIdentifier?.trim() ? '' : maskIdentifier(shown.strongIdentifier)
   const yes = el('button', { type: 'button', class: 'danger', text: T.yes })
   const no = el('button', { type: 'button', class: 'secondary', text: T.no })
   const status = el('p', { role: 'status' })
   const retry = (text) => { yes.disabled = false; no.disabled = false; yes.textContent = T.yes; say(status, text, 'error') }
-  no.addEventListener('click', () => { if (session.isCurrent(ticket)) renderRequest(ticket, req) })
+  no.addEventListener('click', () => {
+    if (!current()) return
+    if (c.from === 'list') toList()
+    else renderDetail(c.ticket, c.req)
+  })
   yes.addEventListener('click', async () => {
-    if (!session.isCurrent(ticket)) return
+    if (!current()) return
     yes.disabled = true
     no.disabled = true
     yes.textContent = T.resolving
-    // the row selected NOW must still be the row shown: a change the poll has not seen yet resolves nothing
-    const now = await selectionNow()
-    if (!session.isCurrent(ticket)) return
-    if (!now || rowKey(now, parseNameBox(now.nameBox)) !== req.key) return retry(T.selectionChanged)
-    // the button carries the thread and the agent of the request SHOWN (never re-read at the click)
-    const r = await resolveThread(fetch, token, item.botId, item.threadId)
-    if (!session.isCurrent(ticket)) return
+    if (c.from === 'detail') {
+      // the row selected NOW must still be the row shown: a change the poll has not seen yet resolves nothing
+      const now = await selectionNow()
+      if (!current()) return
+      if (!now || rowKey(now, parseNameBox(now.nameBox)) !== c.req.key) return retry(T.selectionChanged)
+    }
+    // the final click reads the thread again: any change since it was shown resolves nothing (plan §1 lot 5, §8 n° 2)
+    const r = await readThread(c.conversationId)
+    if (!current()) return
     if (r.kind === 'expired') return expire()
-    if (r.kind === 'ok') return render(el('h2', { text: T.request(req.row) }), el('p', { class: 'ok', role: 'status', text: T.resolved }))
-    retry(r.kind === 'refused' && r.message ? r.message : T.resolveFailed)
+    if (r.kind === 'busy') return retry(T.busy)
+    if (r.kind === 'rate') return retry(T.tooMany)
+    if (r.kind === 'gone') return toList({ text: T.gone, cls: 'error' }, true)
+    if (r.kind !== 'ok') return retry(T.network)
+    if (!unchanged(shown, r.item)) return toList({ text: T.changedSince, cls: 'error' }, true)
+    // the button carries the thread and the agent SHOWN, compared equal just now
+    const w = await resolveThread(fetch, token, shown.botId, shown.threadId)
+    if (!current()) return
+    if (w.kind === 'expired') return expire()
+    if (w.kind === 'ok') {
+      drop(shown.threadId) // the client leaves the list at once (plan §7 n° 4)
+      if (c.from === 'list') return toList({ text: T.resolved, cls: 'ok' })
+      mode = 'detail'
+      return render(el('h2', { text: T.request(c.req.row) }), el('p', { class: 'ok', role: 'status', text: T.resolved }), backButton())
+    }
+    // a refusal wrote nothing; any other answer may have written: close, read again, never a second POST (plan §1 lot 5)
+    if (w.kind === 'refused') return toList({ text: w.message || T.resolveFailed, cls: 'error' }, true)
+    toList({ text: T.unknownOutcome, cls: 'error' }, true)
   })
-  render(el('h2', { text: T.request(req.row) }), el('p', { text: T.confirm(name, mask) }),
+  render(el('h2', { text: c.from === 'list' ? T.toHandle : T.request(c.req.row) }), el('p', { text: T.confirm(name, mask) }),
     el('div', { class: 'actions' }, yes, no), status)
   no.focus()
 }

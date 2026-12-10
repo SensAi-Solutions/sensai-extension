@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
-// The panel's controller (sidepanel.js) on a fake Chrome: the event sequences behind Codex extension r1 #1 and #3.
+// The panel's controller (sidepanel.js) on a fake Chrome and a fake Sens Ai API (fetch is the third party; the panel's own
+// modules are never mocked): the event sequences of plan 2026-12-10 « À traiter » §1 lot 5, §7 n° 4 and §8, and of
+// Codex extension r1 #1 / #3.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { T } from '../extension/lib/texts.js'
 
 function fakeChrome(initialToken) {
   const store = initialToken ? { token: initialToken } : {}
@@ -43,9 +46,97 @@ async function loadPanel(env) {
 }
 const json = (status, body) => new Response(JSON.stringify(body), { status })
 const view = () => document.getElementById('view')
+const flush = () => vi.advanceTimersByTimeAsync(0)
 
-beforeEach(() => { vi.useFakeTimers() })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+// AbortSignal.timeout runs on a timer the fake clock does not drive: the same signal, on a fake-clock timer.
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const c = new AbortController()
+    setTimeout(() => c.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms)
+    return c.signal
+  })
+})
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+// --- the fake Sens Ai API ----------------------------------------------------------------------------------------------
+
+const SID = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
+const sel = (nameBox, o = {}) => ({ type: 'selection', spreadsheetId: SID, gid: 7, nameBox, ...o })
+const T0 = 1765400000
+const item = (n, o = {}) => ({
+  threadId: `thr-${n}`, botId: 'bot-1', status: 'active', displayName: `Client ${n}`, strongIdentifier: `+336123456${String(n).padStart(2, '0')}`,
+  channelsUsed: ['whatsapp'], assignedToUserId: null, assignedToName: null, isMine: false, canReassign: false, threadLastMsgAt: T0 + n,
+  messagesCount: 3, lastUserMessageExcerpt: `Dernier message ${n}`, requestAt: T0 + n, requestKey: `conv-${n}/1`, requestSummary: `Demande ${n}`,
+  unhandledCount: 1, lastUserAt: T0 + n, ...o,
+})
+const page = (items, o = {}) => ({ to_handle: true, data: items, page: 1, page_size: 50, has_next: false, ...o })
+const located = (cid, it) => json(200, { conversation_id: cid, data: [it] })
+
+function kindOf(url) {
+  const u = new URL(String(url))
+  if (u.pathname === '/api/registre/register') return 'register'
+  if (/^\/api\/bots\/[^/]+\/inbox$/.test(u.pathname)) return 'list'
+  if (u.pathname === '/api/inbox') return 'locate'
+  if (u.pathname === '/api/registre/lookup') return 'lookup'
+  if (/\/contact-threads\/[^/]+\/resolve$/.test(u.pathname)) return 'resolve'
+  return 'other'
+}
+
+/** Each route answers a Response (or a promise of one); `calls(kind)` lists the requests of a route. */
+function serve(h = {}) {
+  const r = {
+    register: () => json(200, { botId: 'bot-1' }),
+    list: () => json(200, page([item(1), item(2)])),
+    locate: (cid) => located(cid, item(Number(cid.split('-')[1]))),
+    lookup: () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }),
+    resolve: () => json(200, { ok: true }),
+    ...h,
+  }
+  const f = vi.fn(async (url, init) => {
+    const u = new URL(String(url))
+    const body = init?.body ? JSON.parse(init.body) : undefined
+    switch (kindOf(url)) {
+      case 'register': return r.register(body, init)
+      case 'list': return r.list(Number(u.searchParams.get('page')), u.pathname.split('/')[3], init)
+      case 'locate': return r.locate(u.searchParams.get('conversation_id'), init)
+      case 'lookup': return r.lookup(body, init)
+      case 'resolve': return r.resolve(u.pathname.split('/')[5], init)
+      default: return json(500, {})
+    }
+  })
+  return { f, calls: (k) => f.mock.calls.filter(([u]) => kindOf(u) === k) }
+}
+
+/** The panel opened on a register tab: the content script's first selection reaches the panel. */
+async function open(h, { token = 'jwt', first = sel('A1') } = {}) {
+  const env = fakeChrome(token)
+  const s = serve(h)
+  vi.stubGlobal('fetch', s.f)
+  await loadPanel(env)
+  const port = env.ports.at(-1)
+  if (first) port.push(first)
+  await flush()
+  return { env, s, port }
+}
+
+const items = () => [...view().querySelectorAll('li')]
+const names = () => items().map((li) => li.querySelector('.name').textContent)
+const button = (text, root = view()) => [...root.querySelectorAll('button')].find((b) => b.textContent === text)
+const resolveOf = (n) => button('Résoudre', items().find((li) => li.querySelector('.name').textContent === `Client ${n}`))
+const yes = () => view().querySelector('button.danger')
+async function listConfirmYes(n = 1) {
+  resolveOf(n).click()
+  await flush()
+  yes().click()
+  await flush()
+}
+async function detail(port, nameBox = 'A9') {
+  port.push(sel(nameBox))
+  await vi.advanceTimersByTimeAsync(600)
+}
+
+// --- sign-in (unchanged) ---------------------------------------------------------------------------------------------
 
 describe('sign-in', () => {
   it('a late login answer never overwrites a sign-in made meanwhile (another panel / window)', async () => {
@@ -83,7 +174,9 @@ describe('sign-in', () => {
   })
 })
 
-describe('selection', () => {
+// --- the list « À traiter » is the home --------------------------------------------------------------------------------
+
+describe('the list « À traiter » is the home', () => {
   it('a register tab opened before the install has no content script: the panel says to reload it (live test 12-10)', async () => {
     const env = fakeChrome('jwt')
     vi.stubGlobal('fetch', vi.fn())
@@ -95,27 +188,478 @@ describe('selection', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('the previous row’s actions disappear as soon as another row is selected, before the debounce', async () => {
-    const env = fakeChrome('jwt')
-    vi.stubGlobal('fetch', vi.fn(async () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })))
-    await loadPanel(env)
-    const port = env.ports.at(-1)
-    const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+  it('the first selection at the connection initialises the register without leaving the list, even on a request row', async () => {
+    const { s, port } = await open({}, { first: sel('A9') })
+    expect(s.calls('register')).toHaveLength(1)
+    expect(JSON.parse(s.calls('register')[0][1].body)).toEqual({ spreadsheetId: SID, gid: 7 })
+    expect(s.calls('list').map(([u]) => String(u))).toEqual(['https://api.sens-ai.work/api/bots/bot-1/inbox?to_handle=1&page=1'])
+    expect(view().querySelector('h2').textContent).toBe('À traiter (2)')
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    port.push(sel('C9')) // another cell of the same row: no change of row
     await vi.advanceTimersByTimeAsync(600)
+    expect(s.calls('lookup')).toHaveLength(0)
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+  })
+
+  it('an item: name, time of the client’s last message, channel, the request’s summary (else the last message), the assignee — text only', async () => {
+    await open({ list: () => json(200, page([
+      item(1, { displayName: '<img src=x onerror=alert(1)>', channelsUsed: ['whatsapp', 'email'] }),
+      item(2, { requestSummary: null, assignedToUserId: 'u-2', assignedToName: 'Julie', canReassign: true }),
+      item(3, { assignedToUserId: 'u-me', isMine: true, displayName: null, channelsUsed: ['voice'] }),
+    ])) })
+    const [a, b, c] = items()
+    expect(a.querySelector('.name').textContent).toBe('<img src=x onerror=alert(1)>')
+    expect(a.querySelector('img')).toBeNull()
+    expect(a.textContent).toContain(`${T.when(T0 + 1)} · WhatsApp, E-mail`)
+    expect(a.textContent).toContain('Demande 1')
+    expect(a.textContent).not.toContain('Dernier message 1')
+    expect(b.textContent).toContain('Dernier message 2')
+    expect(b.textContent).toContain('pris en charge par Julie')
+    expect(c.textContent).toContain('pris en charge par vous')
+    expect(c.textContent).toContain('Appel')
+    expect(c.querySelector('.name').textContent).toBe('Client sans nom')
+  })
+
+  it('« Ouvrir » opens the conversation of the request (requestKey) in the inbox, in a new tab', async () => {
+    await open({ list: () => json(200, page([item(1, { requestKey: 'conv-abc/3' })])) })
+    const a = items()[0].querySelector('a')
+    expect(a.textContent).toBe('Ouvrir')
+    expect(a.getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-abc')
+    expect(a.getAttribute('target')).toBe('_blank')
+    expect(a.getAttribute('rel')).toBe('noopener noreferrer')
+  })
+
+  it('« Résoudre » is shown only if canReassign || unassigned || isMine (design §7 n° 6)', async () => {
+    await open({ list: () => json(200, page([item(1), item(2, { assignedToUserId: 'u-2', assignedToName: 'Julie', canReply: true }),
+      item(3, { assignedToUserId: 'u-2', canReassign: true }), item(4, { assignedToUserId: 'u-me', isMine: true })])) })
+    expect(items().map((li) => Boolean(button('Résoudre', li)))).toEqual([true, false, true, true])
+  })
+
+  it('nothing to handle ⇒ « Rien à traiter. »', async () => {
+    await open({ list: () => json(200, page([])) })
+    expect(view().querySelector('h2').textContent).toBe('À traiter (0)')
+    expect(view().textContent).toContain('Rien à traiter.')
+  })
+
+  it('a list answer without the to_handle echo is never shown: an older runtime answers the whole inbox (H1)', async () => {
+    await open({ list: () => json(200, { data: [item(1)], page: 1, page_size: 50, has_next: false }) })
+    expect(items()).toHaveLength(0)
+    expect(view().textContent).toContain('Liste non actualisée')
+  })
+
+  it('an item without a request to handle refuses the whole answer', async () => {
+    await open({ list: () => json(200, page([item(1), item(2, { unhandledCount: 0 })])) })
+    expect(items()).toHaveLength(0)
+    expect(view().textContent).toContain('Liste non actualisée')
+  })
+})
+
+// --- list reads -------------------------------------------------------------------------------------------------------
+
+describe('list reads: one shared 15 s delay, page 1 again, de-duplicated, a 429 waits', () => {
+  it('« Actualiser » right after the open waits for the 15 s delay, then reads page 1 again, the agent asked first', async () => {
+    const { s } = await open()
+    await vi.advanceTimersByTimeAsync(5000)
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s.calls('register')).toHaveLength(2)
+    expect(s.calls('list')).toHaveLength(2)
+    expect(String(s.calls('list')[1][0])).toContain('to_handle=1&page=1')
+  })
+
+  it('the list is read again every 60 s while it is on screen', async () => {
+    const { s } = await open()
+    await vi.advanceTimersByTimeAsync(59999)
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s.calls('list')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('list')).toHaveLength(3)
+  })
+
+  it('no list read in a detail nor in a confirmation; back on the list, the overdue read comes at once', async () => {
+    const { s, port } = await open()
+    await detail(port)
+    expect(view().textContent).toContain('ligne 9')
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(s.calls('list')).toHaveLength(1)
+    button('← Retour à la liste').click()
+    await flush()
+    expect(s.calls('list')).toHaveLength(2)
+    resolveOf(1).click()
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(s.calls('list')).toHaveLength(2)
+    button('Annuler').click()
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(s.calls('list')).toHaveLength(3)
+  })
+
+  it('tab return within 15 s: the last list of the same register is shown at once, its read waits for the delay', async () => {
+    const { env, s } = await open()
+    await vi.advanceTimersByTimeAsync(3000)
+    env.activate({ windowId: 1, tabId: 8 })
+    await flush()
+    env.ports.at(-1).drop() // another tab, not a sheet: nothing answers
+    await flush()
+    expect(view().textContent).toContain('Ouvrez votre registre')
+    await vi.advanceTimersByTimeAsync(2000)
+    env.activate({ windowId: 1, tabId: 7 })
+    await flush()
+    env.ports.at(-1).push(sel('A1'))
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s.calls('list')).toHaveLength(2)
+  })
+
+  it('another register (another tab of the spreadsheet): the previous register’s list is never shown for it', async () => {
+    const { port } = await open({
+      register: (b) => json(200, { botId: b.gid === 7 ? 'bot-1' : 'bot-2' }),
+      list: (_p, bot) => json(200, page(bot === 'bot-1' ? [item(1)] : [item(5, { botId: 'bot-2' })])),
+    })
+    port.push(sel('A1', { gid: 8 }))
+    await flush()
+    expect(items()).toHaveLength(0)
+    expect(view().textContent).toContain('Recherche…')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(names()).toEqual(['Client 5'])
+  })
+
+  it('« Voir plus » reads the next page once the delay allows, adds it without duplicates; a refresh restarts at page 1', async () => {
+    const pages = { 1: page([item(1), item(2)], { has_next: true }), 2: page([item(2), item(3)], { page: 2 }) }
+    const { s } = await open({ list: (p) => json(200, pages[p]) })
+    expect(view().querySelector('h2').textContent).toBe('À traiter (2+)')
+    button('Voir plus').click()
+    await vi.advanceTimersByTimeAsync(14999)
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(String(s.calls('list')[1][0])).toContain('to_handle=1&page=2')
+    expect(s.calls('register')).toHaveLength(1) // « Voir plus » continues the page 1 it follows, with its agent
+    expect(names()).toEqual(['Client 1', 'Client 2', 'Client 3'])
+    expect(button('Voir plus')).toBeUndefined()
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(String(s.calls('list')[2][0])).toContain('to_handle=1&page=1')
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(button('Voir plus')).toBeDefined()
+  })
+
+  it.each([['the list', 'list'], ['the register', 'register']])('a 429 on %s ⇒ « non actualisée », the list stays, no new attempt from any button before the next scheduled read', async (_l, route) => {
+    let n = 0
+    const ok = { register: () => json(200, { botId: 'bot-1' }), list: () => json(200, page([item(1), item(2)], { has_next: true })) }
+    const { s } = await open({ ...ok, [route]: (...a) => (++n === 2 ? json(429, { code: 'rate_limited' }) : ok[route](...a)) })
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(15000) // the second read is refused
+    expect(view().textContent).toContain('non actualisée')
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    const before = s.calls(route).length
+    button('Actualiser').click()
+    button('Voir plus').click()
+    await vi.advanceTimersByTimeAsync(59999)
+    expect(s.calls(route)).toHaveLength(before)
+    await vi.advanceTimersByTimeAsync(1) // 60 s after the refused read: the scheduled one
+    expect(s.calls(route)).toHaveLength(before + 1)
+    expect(view().textContent).not.toContain('non actualisée')
+  })
+
+  it.each([['the list', 'list'], ['the register', 'register']])('a 401 on %s ⇒ signed out with « Session expirée »', async (_l, route) => {
+    await open({ [route]: () => json(401, {}) })
+    expect(view().querySelector('input[type=password]')).not.toBeNull()
+    expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('not a Sens Ai register (404) ⇒ said once: no list, no read again, no lookup of its rows', async () => {
+    const { s, port } = await open({ register: () => json(404, { code: 'not_a_register' }) })
+    expect(view().textContent).toContain('n’est pas un registre')
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(s.calls('register')).toHaveLength(1)
+    expect(s.calls('list')).toHaveLength(0)
+    await detail(port)
+    expect(s.calls('lookup')).toHaveLength(0)
+  })
+
+  it('no agent kept: every page-1 read asks the register first, so a register re-bound to another agent is followed (plan §8 n° 4)', async () => {
+    const bots = ['bot-1', 'bot-2']
+    const { s } = await open({ register: () => json(200, { botId: bots.shift() ?? 'bot-2' }), list: (_p, bot) => json(200, page([item(1, { botId: bot })])) })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('list').map(([u]) => new URL(String(u)).pathname)).toEqual(['/api/bots/bot-1/inbox', '/api/bots/bot-2/inbox'])
+  })
+
+  it('a token change: the list is read with the new token; an answer obtained with the old one is never shown', async () => {
+    let answer
+    const { env, s } = await open({
+      list: (_p, _b, init) => (init.headers.authorization === 'Bearer jwt' ? new Promise((r) => { answer = r }) : json(200, page([item(2)]))),
+    })
+    await env.chrome.storage.session.set({ token: 'jwt-2' })
+    await flush()
+    env.ports.at(-1).push(sel('A1'))
+    await flush()
+    answer(json(200, page([item(1)])))
+    await flush()
+    expect(names()).not.toContain('Client 1')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(names()).toEqual(['Client 2'])
+    expect(s.calls('register').at(-1)[1].headers.authorization).toBe('Bearer jwt-2')
+  })
+
+  it('a register change while its agent is asked: the old register’s « not a register » never halts the new one', async () => {
+    let answer
+    const { port } = await open({
+      register: (b) => (b.gid === 7 ? new Promise((r) => { answer = r }) : json(200, { botId: 'bot-2' })),
+      list: (_p, bot) => json(200, page([item(5, { botId: bot })])),
+    })
+    port.push(sel('A1', { gid: 8 }))
+    await flush()
+    answer(json(404, { code: 'not_a_register' }))
+    await flush()
+    expect(view().textContent).not.toContain('n’est pas un registre')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(names()).toEqual(['Client 5'])
+  })
+
+  it('a 401 answered to the old token never signs the new one out', async () => {
+    let answer
+    const { env } = await open({ register: (_b, init) => (init.headers.authorization === 'Bearer jwt' ? new Promise((r) => { answer = r }) : json(200, { botId: 'bot-1' })) })
+    await env.chrome.storage.session.set({ token: 'jwt-2' })
+    await flush()
+    env.ports.at(-1).push(sel('A1'))
+    await flush()
+    answer(json(401, {}))
+    await flush()
+    expect(env.store.token).toBe('jwt-2')
+    expect(view().querySelector('form')).toBeNull()
+  })
+
+  it('a list read starting while a row is looked up never voids that lookup', async () => {
+    let answer
+    const { port, s } = await open({ lookup: () => new Promise((r) => { answer = r }) })
+    await vi.advanceTimersByTimeAsync(59000)
+    await detail(port) // the lookup is in flight at 59.6 s
+    await vi.advanceTimersByTimeAsync(1000) // the 60 s read starts meanwhile
+    expect(s.calls('list')).toHaveLength(2)
+    answer(json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }))
+    await flush()
+    expect(view().textContent).toContain('ligne 9')
+  })
+
+  it('« Actualiser » then « Voir plus » within the delay: the refresh wins, page 1 is read', async () => {
+    const { s } = await open({ list: (p) => json(200, page([item(1), item(2)], { page: p, has_next: true })) })
+    button('Actualiser').click()
+    button('Voir plus').click()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(s.calls('list').map(([u]) => new URL(String(u)).searchParams.get('page'))).toEqual(['1', '1'])
+    expect(s.calls('register')).toHaveLength(2)
+  })
+
+  it('a list read that never answers is cut at 10 s: the panel keeps reading afterwards (plan §8 n° 3)', async () => {
+    let n = 0
+    const { s } = await open({ list: () => (++n === 1 ? new Promise(() => {}) : json(200, page([item(1)]))) })
+    expect(items()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(view().textContent).toContain('Liste non actualisée')
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(s.calls('list')).toHaveLength(2)
+    expect(names()).toEqual(['Client 1'])
+  })
+})
+
+// --- tickets: a row change never voids the list --------------------------------------------------------------------------
+
+describe('tickets: a row change never voids the list; a register, tab or token change does (plan §7 n° 4, §8 n° 1)', () => {
+  it('a row selected while a list read is in flight: the list answer is still shown', async () => {
+    let answer
+    const { port } = await open({ list: () => new Promise((r) => { answer = r }), lookup: () => json(200, { state: 'not_a_request' }) })
+    await detail(port, 'A5')
+    answer(json(200, page([item(1)])))
+    await flush()
+    expect(names()).toEqual(['Client 1'])
+  })
+
+  it('a row change in the list: the list stays during the lookup; any outcome but a request keeps it; a request opens the detail', async () => {
+    const answers = []
+    const { port } = await open({ lookup: () => new Promise((r) => answers.push(r)) })
+    await detail(port, 'A5')
+    expect(names()).toEqual(['Client 1', 'Client 2']) // the lookup is in flight
+    answers.shift()(json(200, { state: 'not_a_request' }))
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    await detail(port, 'A6')
+    answers.shift()(json(503, {}))
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    await detail(port, 'A9')
+    answers.shift()(json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }))
+    await flush()
+    expect(view().textContent).toContain('Demande Sens Ai — ligne 9')
+    expect(items()).toHaveLength(0)
+  })
+
+  it('a register change (another tab of the spreadsheet) during a list read: its answer is never shown (§8 n° 1)', async () => {
+    let answer
+    const { port } = await open({
+      register: (b) => json(200, { botId: b.gid === 7 ? 'bot-1' : 'bot-2' }),
+      list: (_p, bot) => (bot === 'bot-1' ? new Promise((r) => { answer = r }) : json(200, page([item(5, { botId: 'bot-2' })]))),
+    })
+    port.push(sel('A1', { gid: 8 }))
+    await flush()
+    answer(json(200, page([item(1)])))
+    await flush()
+    expect(names()).not.toContain('Client 1')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(names()).toEqual(['Client 5'])
+  })
+
+  it('a selection is ignored during a list confirmation; its outcome is shown and the client leaves the list at once', async () => {
+    const { port, s } = await open()
+    resolveOf(1).click()
+    await flush()
+    expect(view().textContent).toContain('Résoudre le fil de Client 1 (…01) ?')
+    await detail(port)
+    expect(s.calls('lookup')).toHaveLength(0)
+    expect(view().textContent).toContain('Résoudre le fil de Client 1')
+    yes().click()
+    await flush()
+    expect(s.calls('resolve').map(([u]) => new URL(String(u)).pathname)).toEqual(['/api/bots/bot-1/contact-threads/thr-1/resolve'])
+    expect(names()).toEqual(['Client 2'])
+    expect(view().querySelector('h2').textContent).toBe('À traiter (1)')
+    expect(view().textContent).toContain('Fil résolu.')
+  })
+
+  it.each([['during its debounce', 300], ['in flight', 600]])('a lookup started before a list confirmation (%s) never moves to the detail mid-confirmation', async (_l, wait) => {
+    let answer
+    const { port } = await open({ lookup: () => new Promise((r) => { answer = r }) })
+    port.push(sel('A9'))
+    await vi.advanceTimersByTimeAsync(wait)
+    resolveOf(1).click()
+    await vi.advanceTimersByTimeAsync(600)
+    answer?.(json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }))
+    await flush()
+    expect(view().textContent).toContain('Résoudre le fil de Client 1')
+    expect(view().textContent).not.toContain('ligne 9')
+  })
+
+  it('a register change during the final click’s read: nothing is resolved (§8 n° 1)', async () => {
+    let answer
+    const { port, s } = await open({ locate: (cid) => new Promise((r) => { answer = () => r(located(cid, item(1))) }) })
+    await listConfirmYes(1)
+    port.push(sel('A1', { gid: 8 }))
+    await flush()
+    answer()
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(view().textContent).not.toContain('Résoudre le fil de')
+  })
+
+  it('a sign-out while the POST is in flight: its outcome never replaces the sign-in form', async () => {
+    let answer
+    const { env } = await open({ resolve: () => new Promise((r) => { answer = r }) })
+    await listConfirmYes(1)
+    await env.chrome.storage.session.remove('token')
+    await flush()
+    answer(json(200, { ok: true }))
+    await flush()
+    expect(view().querySelector('form')).not.toBeNull()
+    expect(view().textContent).not.toContain('Fil résolu.')
+  })
+
+  it('a register change while the POST is in flight: its outcome is not shown on the other register', async () => {
+    let answer
+    const { port } = await open({
+      register: (b) => json(200, { botId: b.gid === 7 ? 'bot-1' : 'bot-2' }),
+      list: (_p, bot) => json(200, page(bot === 'bot-1' ? [item(1), item(2)] : [item(5, { botId: 'bot-2' })])),
+      resolve: () => new Promise((r) => { answer = r }),
+    })
+    await listConfirmYes(1)
+    port.push(sel('A1', { gid: 8 }))
+    await flush()
+    answer(json(503, {}))
+    await flush()
+    expect(view().textContent).not.toContain('n’a pas pu être confirmée')
+    expect(view().textContent).toContain('Recherche…')
+  })
+
+  it('a tab change voids a list confirmation: its « Annuler » does nothing either', async () => {
+    const { env } = await open()
+    resolveOf(1).click()
+    await flush()
+    const stale = button('Annuler')
+    env.activate({ windowId: 1, tabId: 8 })
+    await flush()
+    stale.click()
+    await flush()
+    expect(items()).toHaveLength(0)
+    expect(view().textContent).toContain('Ouvrez votre registre')
+  })
+
+  it('a tab change voids a list confirmation: its « Résoudre » does nothing', async () => {
+    const { env, s } = await open()
+    resolveOf(1).click()
+    await flush()
+    const stale = yes()
+    env.activate({ windowId: 1, tabId: 8 })
+    await flush()
+    stale.click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(0)
+    expect(s.calls('resolve')).toHaveLength(0)
+  })
+})
+
+// --- the detail of a row -------------------------------------------------------------------------------------------------
+
+describe('the detail of a row', () => {
+  it('a request row ⇒ « Demande Sens Ai — ligne N », « Ouvrir », « Résoudre le fil… », « ← Retour à la liste »; no inbox read at the selection', async () => {
+    const { port, s } = await open()
+    await detail(port)
+    expect(view().querySelector('h2').textContent).toBe('Demande Sens Ai — ligne 9')
+    expect(view().querySelector('a').textContent).toBe('Ouvrir')
+    expect(view().querySelector('a').getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
+    expect(button('Résoudre le fil…')).toBeDefined()
+    expect(button('← Retour à la liste')).toBeDefined()
+    expect(s.calls('locate')).toHaveLength(0)
+    expect(JSON.parse(s.calls('lookup')[0][1].body)).toEqual({ spreadsheetId: SID, gid: 7, row: 9 })
+  })
+
+  it('« ← Retour à la liste » shows the list; another cell of the same row then opens its detail again (forgetRow)', async () => {
+    const { port, s } = await open()
+    await detail(port)
+    button('← Retour à la liste').click()
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    await detail(port, 'C9')
+    expect(s.calls('lookup')).toHaveLength(2)
+    expect(view().textContent).toContain('ligne 9')
+  })
+
+  it('moving within the row shown asks nothing again', async () => {
+    const { port, s } = await open()
+    await detail(port)
+    expect(s.calls('lookup')).toHaveLength(1)
+    await detail(port, 'C9')
+    expect(s.calls('lookup')).toHaveLength(1)
+    expect(view().querySelector('a')).not.toBeNull()
+  })
+
+  it('the previous row’s actions disappear as soon as another row is selected, before the debounce', async () => {
+    const { port } = await open()
+    await detail(port)
     expect(view().querySelector('a')?.getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
+    port.push(sel('A10'))
     expect(view().querySelector('a')).toBeNull()
     expect(view().querySelector('button')).toBeNull()
   })
 
   it('activating another tab of the window rebinds: a new port, the previous row gone at once', async () => {
-    const env = fakeChrome('jwt')
-    vi.stubGlobal('fetch', vi.fn(async () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })))
-    await loadPanel(env)
-    const first = env.ports.at(-1)
-    first.push({ type: 'selection', spreadsheetId: '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g', gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(600)
+    const { env, port } = await open()
+    await detail(port)
     expect(view().querySelector('a')).not.toBeNull()
     env.activate({ windowId: 1, tabId: 8 })
     expect(view().querySelector('a')).toBeNull()
@@ -126,211 +670,326 @@ describe('selection', () => {
     expect(env.ports.length).toBe(2)
   })
 
-  it('moving within the row shown asks nothing again', async () => {
-    const env = fakeChrome('jwt')
-    const f = vi.fn(async () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }))
-    vi.stubGlobal('fetch', f)
-    await loadPanel(env)
-    const port = env.ports.at(-1)
-    const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(600)
-    const asked = f.mock.calls.length // the lookup, then the thread's state (owner D8)
-    expect(asked).toBe(2)
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'C9' })
-    await vi.advanceTimersByTimeAsync(600)
-    expect(f).toHaveBeenCalledTimes(asked)
-    expect(view().querySelector('a')).not.toBeNull()
+  it('a stale « Résoudre le fil… » (another row selected since) reads nothing', async () => {
+    const answers = [json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }), new Promise(() => {})]
+    const { port, s } = await open({ lookup: () => answers.shift() })
+    await detail(port)
+    const stale = button('Résoudre le fil…')
+    await detail(port, 'A10')
+    stale.click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(0)
+  })
+
+  it('« ← Retour à la liste » while the detail’s thread is read: the late answer never opens a confirmation over the list', async () => {
+    let answer
+    const { port } = await open({ locate: (cid) => new Promise((r) => { answer = () => r(located(cid, item(9))) }) })
+    await detail(port)
+    button('Résoudre le fil…').click()
+    await flush()
+    button('← Retour à la liste').click()
+    await flush()
+    answer()
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(yes()).toBeNull()
+  })
+
+  it('a row without a request, from a detail ⇒ « Ligne sans demande Sens Ai » with « ← Retour à la liste »', async () => {
+    const answers = [json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }), json(200, { state: 'not_a_request' })]
+    const { port } = await open({ lookup: () => answers.shift() })
+    await detail(port)
+    await detail(port, 'A10')
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    button('← Retour à la liste').click()
+    await flush()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
   })
 })
 
-describe('« Résoudre » reads the sheet’s selection again before resolving (owner choice B, Codex extension r1 #2)', () => {
-  const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
-  const api = () => vi.fn(async (url) => {
-    const u = String(url)
-    if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
-    if (u.includes('/api/inbox?')) {
-      return json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status: 'open', displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })
-    }
-    if (u.endsWith('/resolve')) return json(200, { ok: true })
-    return json(500, {})
-  })
-  const resolves = (f) => f.mock.calls.filter(([u]) => String(u).endsWith('/resolve'))
-  async function confirmShownThenYes() {
-    const env = fakeChrome('jwt')
-    const f = api()
-    vi.stubGlobal('fetch', f)
-    await loadPanel(env)
-    const port = env.ports.at(-1)
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(600)
-    view().querySelector('button.primary').click() // « Résoudre le fil… »
-    await vi.advanceTimersByTimeAsync(0)
-    expect(view().textContent).toContain('Mme Durand (…34)') // a real name keeps the identifier's masked end
-    view().querySelector('button.danger').click() // « Résoudre »
-    await vi.advanceTimersByTimeAsync(0)
-    const check = port.posted.find((m) => m.type === 'check')
-    return { env, f, port, check }
+describe('« Résoudre le fil… » from a detail: one read names the client and decides on the unhandled requests', () => {
+  async function opened(locate) {
+    const r = await open({ locate })
+    await detail(r.port)
+    button('Résoudre le fil…').click()
+    await flush()
+    return r
   }
 
-  it('the same row still selected (another cell of it) ⇒ resolved, and only after the sheet answered', async () => {
-    const { f, port, check } = await confirmShownThenYes()
-    expect(check).toBeDefined()
-    expect(resolves(f)).toHaveLength(0)
-    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'D9' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(1)
-    expect(view().textContent).toContain('Fil résolu.')
+  it('a resolved thread with a request accepted after its resolution is offered: decided on unhandledCount, never on status', async () => {
+    await opened((cid) => located(cid, item(9, { status: 'resolved' })))
+    expect(view().textContent).toContain('Résoudre le fil de Client 9 (…09) ?')
+  })
+
+  it('an open thread with nothing left to handle ⇒ « Plus rien à traiter pour ce client. », no confirmation', async () => {
+    await opened((cid) => located(cid, item(9, { status: 'escalated', requestKey: null, unhandledCount: 0 })))
+    expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+    expect(yes()).toBeNull()
+  })
+
+  it('a thread of another agent ⇒ « Ligne sans demande Sens Ai », no confirmation', async () => {
+    await opened((cid) => located(cid, item(9, { botId: 'bot-2' })))
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    expect(yes()).toBeNull()
+  })
+
+  it('a thread taken by another operator, for an account that cannot reassign ⇒ not offered', async () => {
+    await opened((cid) => located(cid, item(9, { assignedToUserId: 'u-2' })))
+    expect(view().textContent).toContain('pris en charge par un autre conseiller')
+    expect(yes()).toBeNull()
+  })
+
+  it('a 401 on that read ⇒ signed out with « Session expirée »', async () => {
+    await opened(() => json(401, {}))
+    expect(view().querySelector('input[type=password]')).not.toBeNull()
+    expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('another row selected while the thread is read ⇒ the late answer is never shown', async () => {
+    let answer
+    const { port } = await opened((cid) => new Promise((r) => { answer = () => r(located(cid, item(9))) }))
+    port.push(sel('A10'))
+    answer()
+    await flush()
+    expect(view().textContent).not.toContain('Résoudre le fil de')
+  })
+
+  it('a client known only by an e-mail (the inbox shows it as the name) ⇒ no « (…fr) » repeating its end (live test 12-10)', async () => {
+    await opened((cid) => located(cid, item(9, { displayName: 'jean@x.fr', strongIdentifier: 'jean@x.fr' })))
+    expect(view().textContent).toContain('Résoudre le fil de jean@x.fr ?')
+    expect(view().textContent).not.toContain('(…fr)')
+  })
+
+  it('« Annuler » goes back to the detail', async () => {
+    await opened((cid) => located(cid, item(9)))
+    button('Annuler').click()
+    await flush()
+    expect(view().querySelector('h2').textContent).toBe('Demande Sens Ai — ligne 9')
+  })
+})
+
+// --- the final click -----------------------------------------------------------------------------------------------------
+
+const CHANGES = [
+  ['another thread (a merge)', { threadId: 'thr-77' }],
+  ['taken by an operator', { assignedToUserId: 'u-2' }],
+  ['a new message', { threadLastMsgAt: T0 + 100 }],
+  ['a newer request', { requestKey: 'conv-1/2' }],
+  ['one more unhandled request (a merge, or the same second)', { unhandledCount: 2 }],
+  ['one more message in the same second (§8 n° 2)', { messagesCount: 4 }],
+]
+
+describe('the final click from the list: one read again, six comparisons, at most one POST', () => {
+  it.each(CHANGES)('%s since the list ⇒ « Ce client a écrit… », no POST, back to a list read again', async (_l, o) => {
+    const { s } = await open({ locate: (cid) => located(cid, item(1, o)) })
+    await listConfirmYes(1)
+    expect(s.calls('locate').map(([u]) => String(u))).toEqual(['https://api.sens-ai.work/api/inbox?conversation_id=conv-1'])
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(view().textContent).toContain('Ce client a écrit, ou a été pris en charge, depuis')
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(s.calls('list')).toHaveLength(2)
+  })
+
+  it('unchanged ⇒ one POST for that thread of that agent, only after the read; the client leaves the list at once', async () => {
+    const { s } = await open()
+    resolveOf(2).click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(0) // the confirmation names the client from the list
+    yes().click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(1)
+    expect(s.calls('resolve').map(([u, i]) => [new URL(String(u)).pathname, i.method])).toEqual([['/api/bots/bot-1/contact-threads/thr-2/resolve', 'POST']])
+    expect(names()).toEqual(['Client 1'])
+  })
+
+  it('an older runtime’s locator (no requestKey, no unhandledCount) never lets a POST through (H1)', async () => {
+    const { s } = await open({ locate: (cid) => { const { requestKey, unhandledCount, ...old } = item(1); return located(cid, old) } })
+    await listConfirmYes(1)
+    expect(s.calls('resolve')).toHaveLength(0)
   })
 
   it.each([
-    ['another row of the tab', { spreadsheetId: sid, gid: 7, nameBox: 'A10' }],
-    ['the same row of another tab', { spreadsheetId: sid, gid: 8, nameBox: 'A9' }],
-    ['several rows', { spreadsheetId: sid, gid: 7, nameBox: 'A9:A10' }],
+    ['a 503', () => json(503, {})],
+    ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['no answer within 10 s', () => new Promise(() => {})],
+  ])('an unknown outcome (%s) ⇒ the confirmation closes, the list is read again, never a second POST', async (_l, answer) => {
+    const { s } = await open({ resolve: answer })
+    await listConfirmYes(1)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(s.calls('resolve')).toHaveLength(1)
+    expect(view().textContent).toContain('n’a pas pu être confirmée')
+    expect(yes()).toBeNull()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(s.calls('list')).toHaveLength(2)
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+
+  it('a refusal (409, taken meanwhile) ⇒ the runtime’s sentence, back to the list read again, no second POST', async () => {
+    const { s } = await open({ resolve: () => json(409, { error: 'Ce fil vient d’être pris en charge par un autre conseiller' }) })
+    await listConfirmYes(1)
+    expect(view().textContent).toContain('Ce fil vient d’être pris en charge par un autre conseiller')
+    expect(yes()).toBeNull()
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+
+  it('a 401 at the POST ⇒ signed out', async () => {
+    await open({ resolve: () => json(401, {}) })
+    await listConfirmYes(1)
+    expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('a read that fails (429) resolves nothing and lets the receptionist click again', async () => {
+    const answers = [json(429, {}), null]
+    const { s } = await open({ locate: (cid) => answers.shift() ?? located(cid, item(1)) })
+    await listConfirmYes(1)
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(yes().disabled).toBe(false)
+    yes().click()
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+})
+
+describe('one locator in flight, bounded at 10 s (plan §8 n° 3)', () => {
+  it('a final click while a detail’s read is pending is refused, then allowed once that read is cut at 10 s', async () => {
+    const { port, s } = await open({ locate: (cid) => (cid === 'conv-9' ? new Promise(() => {}) : located(cid, item(1))) })
+    await detail(port)
+    button('Résoudre le fil…').click() // the detail's read never answers
+    await flush()
+    button('← Retour à la liste').click()
+    await flush()
+    await listConfirmYes(1)
+    expect(s.calls('locate')).toHaveLength(1)
+    expect(view().textContent).toContain('Une vérification est déjà en cours')
+    expect(yes().disabled).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    yes().click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+
+  it('a frozen body of the final read is cut at 10 s: nothing resolved, the locator free again', async () => {
+    let frozen = true
+    const { s } = await open({ locate: (cid) => (frozen ? { status: 200, json: () => new Promise(() => {}) } : located(cid, item(1))) })
+    await listConfirmYes(1)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(view().textContent).toContain('Connexion impossible')
+    frozen = false
+    yes().click()
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+
+  it('a sign-out while the final read is pending: nothing resolved, the late answer changes nothing', async () => {
+    let answer
+    const { env, s } = await open({ locate: (cid) => new Promise((r) => { answer = () => r(located(cid, item(1))) }) })
+    await listConfirmYes(1)
+    await env.chrome.storage.session.remove('token')
+    await flush()
+    answer()
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(view().querySelector('form')).not.toBeNull()
+  })
+})
+
+describe('the final click from a detail: the sheet’s selection, then the same read and comparisons (owner choice B, §7 n° 3)', () => {
+  async function confirmShownThenYes(h = {}) {
+    const { env, s, port } = await open(h)
+    await detail(port)
+    button('Résoudre le fil…').click()
+    await flush()
+    expect(view().textContent).toContain('Client 9 (…09)') // a real name keeps the identifier's masked end
+    yes().click()
+    await flush()
+    const check = port.posted.find((m) => m.type === 'check')
+    return { env, s, port, check }
+  }
+
+  it('the same row still selected (another cell of it) ⇒ read again, then resolved, and only after the sheet answered', async () => {
+    const { s, port, check } = await confirmShownThenYes()
+    expect(check).toBeDefined()
+    expect(s.calls('locate')).toHaveLength(1)
+    expect(s.calls('resolve')).toHaveLength(0)
+    port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'D9' })
+    await flush()
+    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('resolve').map(([u]) => new URL(String(u)).pathname)).toEqual(['/api/bots/bot-1/contact-threads/thr-9/resolve'])
+    expect(view().textContent).toContain('Fil résolu.')
+    expect(button('← Retour à la liste')).toBeDefined()
+  })
+
+  it.each(CHANGES)('%s since the confirmation opened ⇒ « Ce client a écrit… », no POST, back to the list', async (_l, o) => {
+    const reads = [item(9), item(9, o)]
+    const { s, port, check } = await confirmShownThenYes({ locate: (cid) => located(cid, reads.shift()) })
+    port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
+    await flush()
+    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('resolve')).toHaveLength(0)
+    expect(view().textContent).toContain('Ce client a écrit, ou a été pris en charge, depuis')
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+  })
+
+  it.each([
+    ['another row of the tab', { spreadsheetId: SID, gid: 7, nameBox: 'A10' }],
+    ['the same row of another tab', { spreadsheetId: SID, gid: 8, nameBox: 'A9' }],
+    ['several rows', { spreadsheetId: SID, gid: 7, nameBox: 'A9:A10' }],
     ['the same row and tab of another spreadsheet', { spreadsheetId: '2xyzPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC', gid: 7, nameBox: 'A9' }],
   ])('%s, not yet polled ⇒ nothing resolved, the receptionist is told', async (_label, now) => {
-    const { f, port, check } = await confirmShownThenYes()
+    const { s, port, check } = await confirmShownThenYes()
     port.push({ type: 'checked', id: check.id, ...now })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(0)
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(0)
     expect(view().textContent).toContain('rien n’a été résolu')
-    expect(view().querySelector('button.danger').disabled).toBe(false)
-    expect(view().querySelector('button.secondary').disabled).toBe(false)
+    expect(yes().disabled).toBe(false)
+    expect(button('Annuler').disabled).toBe(false)
   })
 
   it('the poll moved the panel to another row before the answer came: even a matching answer resolves nothing', async () => {
-    const { f, port, check } = await confirmShownThenYes()
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
-    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' }) // back on row 9 meanwhile
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(0)
+    const { s, port, check } = await confirmShownThenYes()
+    port.push(sel('A10'))
+    port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' }) // back on row 9 meanwhile
+    await flush()
+    expect(s.calls('locate')).toHaveLength(1) // not even read again
+    expect(s.calls('resolve')).toHaveLength(0)
   })
 
   it('an answer to another check id is ignored; the right one resolves', async () => {
-    const { f, port, check } = await confirmShownThenYes()
-    port.push({ type: 'checked', id: check.id + 1, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(0)
-    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(1)
+    const { s, port, check } = await confirmShownThenYes()
+    port.push({ type: 'checked', id: check.id + 1, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(0)
+    port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(1)
   })
 
   it('the sheet’s port closes, or the receptionist signs out, while waiting ⇒ nothing resolved', async () => {
     const a = await confirmShownThenYes()
     a.port.drop()
     await vi.advanceTimersByTimeAsync(2000)
-    expect(resolves(a.f)).toHaveLength(0)
+    expect(a.s.calls('resolve')).toHaveLength(0)
     expect(view().textContent).toContain('Ouvrez votre registre')
     const b = await confirmShownThenYes()
     await b.env.chrome.storage.session.remove('token')
-    await vi.advanceTimersByTimeAsync(0)
-    b.port.push({ type: 'checked', id: b.check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await flush()
+    b.port.push({ type: 'checked', id: b.check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
     await vi.advanceTimersByTimeAsync(2000)
-    expect(resolves(b.f)).toHaveLength(0)
+    expect(b.s.calls('resolve')).toHaveLength(0)
     expect(view().querySelector('form')).not.toBeNull()
   })
 
   it('no answer from the sheet ⇒ nothing resolved; a late answer to that check changes nothing', async () => {
-    const { f, port, check } = await confirmShownThenYes()
+    const { s, port, check } = await confirmShownThenYes()
     await vi.advanceTimersByTimeAsync(2000)
-    expect(resolves(f)).toHaveLength(0)
+    expect(s.calls('resolve')).toHaveLength(0)
     expect(view().textContent).toContain('rien n’a été résolu')
-    port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(resolves(f)).toHaveLength(0)
-  })
-})
-
-describe('the thread’s state is shown as soon as a row is recognised (owner D8, live test 12-10)', () => {
-  const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
-  const thread = (status) => ({ conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status, displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })
-  const api = (inbox) => vi.fn(async (url) => {
-    const u = String(url)
-    if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
-    if (u.includes('/api/inbox?')) return inbox()
-    return json(500, {})
-  })
-  async function select(f, nameBox = 'A9') {
-    const env = fakeChrome('jwt')
-    vi.stubGlobal('fetch', f)
-    await loadPanel(env)
-    const port = env.ports.at(-1)
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox })
-    await vi.advanceTimersByTimeAsync(600)
-    return { env, port }
-  }
-
-  it('a resolved thread ⇒ « Ce fil est déjà résolu. », no resolve button, the conversation link stays; the name is not shown', async () => {
-    await select(api(() => json(200, thread('resolved'))))
-    expect(view().textContent).toContain('ligne 9')
-    expect(view().textContent).toContain('Ce fil est déjà résolu.')
-    expect(view().querySelector('a')?.getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
-    expect(view().querySelector('button')).toBeNull()
-    expect(view().textContent).not.toContain('Durand')
-  })
-
-  it('an open thread ⇒ « Résoudre le fil… », as before', async () => {
-    await select(api(() => json(200, thread('open'))))
-    expect(view().querySelector('button.primary')?.textContent).toBe('Résoudre le fil…')
-    expect(view().textContent).not.toContain('déjà résolu')
-  })
-
-  it('the thread cannot be read ⇒ the row still offers « Résoudre le fil… » (the click reads it again)', async () => {
-    await select(api(() => json(503, {})))
-    expect(view().querySelector('button.primary')?.textContent).toBe('Résoudre le fil…')
-  })
-
-  it('a 401 on the thread read ⇒ signed out with « Session expirée »', async () => {
-    await select(api(() => json(401, {})))
-    expect(view().querySelector('input[type=password]')).not.toBeNull()
-    expect(view().textContent).toContain('Session expirée')
-  })
-
-  it('open at display, resolved meanwhile (inbox, another row) ⇒ the click reads it again: « déjà résolu », no confirmation', async () => {
-    const states = ['open', 'resolved']
-    await select(api(() => json(200, thread(states.shift() ?? 'resolved'))))
-    view().querySelector('button.primary').click()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(view().textContent).toContain('Ce fil est déjà résolu.')
-    expect(view().querySelector('button.danger')).toBeNull()
-  })
-
-  it('a thread of another agent ⇒ « Ligne sans demande Sens Ai », no link and no button', async () => {
-    await select(api(() => json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-2', status: 'open', displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })))
-    expect(view().textContent).toContain('Ligne sans demande Sens')
-    expect(view().querySelector('a')).toBeNull()
-    expect(view().querySelector('button')).toBeNull()
-  })
-
-  it('another row selected while the thread is read ⇒ the late answer is never shown', async () => {
-    let answer
-    const f = api(() => new Promise((r) => { answer = r }))
-    const { port } = await select(f)
-    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
-    answer(json(200, thread('resolved')))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(view().textContent).not.toContain('ligne 9')
-    expect(view().textContent).not.toContain('déjà résolu')
-  })
-})
-
-describe('the confirmation names the client once', () => {
-  it('a client known only by an e-mail (the inbox shows it as the name) ⇒ no « (…fr) » repeating its end (live test 12-10)', async () => {
-    const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
-    vi.stubGlobal('fetch', vi.fn(async (url) => {
-      const u = String(url)
-      if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
-      if (u.includes('/api/inbox?')) return json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status: 'open', displayName: 'jean@x.fr', strongIdentifier: 'jean@x.fr' }] })
-      return json(500, {})
-    }))
-    const env = fakeChrome('jwt')
-    await loadPanel(env)
-    env.ports.at(-1).push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
-    await vi.advanceTimersByTimeAsync(600)
-    view().querySelector('button.primary').click()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(view().textContent).toContain('Résoudre le fil de jean@x.fr ?')
-    expect(view().textContent).not.toContain('(…fr)')
+    port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(0)
   })
 })
