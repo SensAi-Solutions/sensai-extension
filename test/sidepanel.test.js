@@ -174,6 +174,7 @@ describe('« Résoudre » reads the sheet’s selection again before resolving (
     ['another row of the tab', { spreadsheetId: sid, gid: 7, nameBox: 'A10' }],
     ['the same row of another tab', { spreadsheetId: sid, gid: 8, nameBox: 'A9' }],
     ['several rows', { spreadsheetId: sid, gid: 7, nameBox: 'A9:A10' }],
+    ['the same row and tab of another spreadsheet', { spreadsheetId: '2xyzPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC', gid: 7, nameBox: 'A9' }],
   ])('%s, not yet polled ⇒ nothing resolved, the receptionist is told', async (_label, now) => {
     const { f, port, check } = await confirmShownThenYes()
     port.push({ type: 'checked', id: check.id, ...now })
