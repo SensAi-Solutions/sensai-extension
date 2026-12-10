@@ -88,6 +88,7 @@ describe('selection', () => {
     const env = fakeChrome('jwt')
     vi.stubGlobal('fetch', vi.fn())
     await loadPanel(env)
+    view().replaceChildren() // the bind already shows the sentence: only the disconnect handler may put it back
     env.ports.at(-1).drop() // Chrome injects no manifest content script into tabs already open: nothing answers
     await vi.advanceTimersByTimeAsync(0)
     expect(view().textContent).toContain('rechargez la page')
