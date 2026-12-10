@@ -22,26 +22,28 @@ describe('session — no answer shown out of its generation or selection', () =>
     s.reset()
     expect(s.sameRow('S#3#9')).toBe(false)
   })
-  it('a tab / port change only voids the tickets: « not a register » and the lookup allowance stay (Codex relays r1 #1)', () => {
+  it('a tab / port change only voids the tickets: the lookup allowance stays (Codex relays r1 #1)', () => {
     const s = createSession({ now: () => 0 })
     const t = s.ticket()
-    s.markNotRegister('S', 3)
     for (let i = 0; i < LOOKUPS_PER_MIN; i++) s.allowLookup()
     s.invalidate()
     expect(s.isCurrent(t)).toBe(false)
-    expect(s.isNotRegister('S', 3)).toBe(true)
     expect(s.allowLookup()).toBe(false)
   })
 
-  it('a reset (token change) voids every ticket and forgets « not a register »', () => {
-    const s = createSession()
+  it('a reset (token change) voids every ticket and refills the lookup allowance', () => {
+    const s = createSession({ now: () => 0 })
     const t = s.ticket()
-    s.markNotRegister('S', 3)
-    expect(s.isNotRegister('S', 3)).toBe(true)
-    expect(s.isNotRegister('S', 4)).toBe(false)
+    for (let i = 0; i < LOOKUPS_PER_MIN; i++) s.allowLookup()
     s.reset()
     expect(s.isCurrent(t)).toBe(false)
-    expect(s.isNotRegister('S', 3)).toBe(false)
+    expect(s.allowLookup()).toBe(true)
+  })
+
+  it('no « not a register » memory: a register bound later is seen at the next read (plan §8 n° 4)', () => {
+    const s = createSession()
+    expect(s.markNotRegister).toBeUndefined()
+    expect(s.isNotRegister).toBeUndefined()
   })
   it('at most LOOKUPS_PER_MIN lookups per sliding minute', () => {
     let now = 0
@@ -70,15 +72,13 @@ describe('list tickets (plan §7 n° 4, §8 n° 1)', () => {
     expect(s.isListCurrent(l3)).toBe(false)
   })
 
-  it('a register change voids the row tickets and the row memory too; « not a register » stays', () => {
+  it('a register change voids the row tickets and the row memory too', () => {
     const s = createSession()
     const t = s.ticket()
     s.showRow('S#7#9')
-    s.markNotRegister('S', 8)
     s.newContext()
     expect(s.isCurrent(t)).toBe(false)
     expect(s.sameRow('S#7#9')).toBe(false)
-    expect(s.isNotRegister('S', 8)).toBe(true)
   })
 })
 

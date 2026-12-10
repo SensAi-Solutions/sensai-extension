@@ -15,14 +15,14 @@ export function createSession({ now = Date.now } = {}) {
   let generation = 0
   let context = 0
   let selection = 0
-  let notRegisters = new Set()
   let stamps = []
   let shownRow = null
   return {
     /** The token changed: forget everything shown, cached or in flight — the next account starts clean. */
-    reset() { generation += 1; selection += 1; notRegisters = new Set(); stamps = []; shownRow = null },
-    /** The tab, its page or the port changed: void what is in flight, but keep the account's « not a register » memory
-     *  and its lookup allowance (switching tabs must not re-query rejected sheets nor refill the allowance). */
+    reset() { generation += 1; selection += 1; stamps = []; shownRow = null },
+    /** The tab, its page or the port changed: void what is in flight, but keep the account's lookup allowance
+     *  (switching tabs must not refill it). No « not a register » memory: a register bound later is seen at the next
+     *  read (plan « À traiter » §8 n° 4). */
     invalidate() { generation += 1; selection += 1; shownRow = null },
     /** The register on screen changed (spreadsheet or tab): void its list reads, its confirmations and its rows. */
     newContext() { context += 1; selection += 1; shownRow = null },
@@ -37,9 +37,6 @@ export function createSession({ now = Date.now } = {}) {
     forgetRow() { shownRow = null },
     isCurrent(t) { return t.generation === generation && t.selection === selection },
     isListCurrent(t) { return t.generation === generation && t.context === context },
-    /** « Not a register » is remembered per (spreadsheet, tab) for the session of the signed-in account. */
-    markNotRegister(spreadsheetId, gid) { notRegisters.add(`${spreadsheetId}#${gid}`) },
-    isNotRegister(spreadsheetId, gid) { return notRegisters.has(`${spreadsheetId}#${gid}`) },
     /** At most LOOKUPS_PER_MIN lookups per sliding minute from this panel. */
     allowLookup() {
       const t = now()

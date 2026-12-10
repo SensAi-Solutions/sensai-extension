@@ -31,7 +31,7 @@ let halted = null // { text, cls } shown instead of the list (not a register, no
 let mode = 'list' // 'list' | 'detail' | 'confirm'
 let confirmFrom = null // 'list' | 'detail' while mode is 'confirm'
 let list = null // the last list read with this token: { ctx, botId, items, page, hasNext }
-let listNote = null // { text, cls } under the list's title
+let listNote = null // { text, cls, outcome } under the list's title
 let listStatus = null
 // list reads: one shared minimum delay, one read at a time
 let lastReadAt = -Infinity
@@ -40,6 +40,7 @@ let wanted = null // 'refresh' | 'more': asked (open, tab return, a button), run
 let reading = false
 let rateBlocked = false // after a 429: no new attempt before the next scheduled read
 let locatorBusy = false // one inbox locator read in flight
+const resolvedAt = new Map() // threadId → time of its 200: a read begun before it never brings the client back
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -87,6 +88,7 @@ async function setToken(next) {
   session.reset()
   list = null
   rateBlocked = false
+  resolvedAt.clear()
   leaveRegister()
   if (!token) {
     disconnect()
@@ -198,7 +200,6 @@ function enterRegister(m, here, sel) {
   ctx = here
   reg = { spreadsheetId: m.spreadsheetId, gid: m.gid }
   session.showRow(rowKey(m, sel))
-  if (session.isNotRegister(reg.spreadsheetId, reg.gid)) { halted = { text: T.notRegister, cls: 'muted' }; return renderList() }
   // the last list of this register (same token) is shown at once, then read again when the delay allows (plan §7 n° 4)
   if (!(list && list.ctx === ctx)) listNote = { text: T.looking, cls: 'muted' }
   renderList()
@@ -211,7 +212,7 @@ async function handle(m, ticket) {
   const sel = parseNameBox(m.nameBox)
   const inList = mode === 'list'
   // in the list, only a request leaves it: any other outcome keeps the list on screen (plan §7 n° 4)
-  const tell = (text, cls = 'muted') => (inList ? note(text, cls) : rowMessage(text, cls))
+  const tell = (text, cls = 'muted') => (inList ? note(text, cls, true) : rowMessage(text, cls))
   if (sel.kind !== 'row') return inList ? undefined : rowMessage(sel.kind === 'multi' ? T.oneRow : T.pickRow)
   if (!session.allowLookup()) return tell(T.tooMany, 'error')
   session.showRow(rowKey(m, sel))
@@ -222,7 +223,7 @@ async function handle(m, ticket) {
   if (r.kind === 'expired') return expire()
   if (r.kind === 'not_a_request') return tell(T.noRequest)
   session.forgetRow() // a failed lookup can be asked again by coming back to the row
-  if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return tell(T.notRegister) }
+  if (r.kind === 'not_a_register') return tell(T.notRegister)
   if (r.kind === 'unreachable') return tell(T.unreachable, 'error')
   if (r.kind === 'rate') return tell(T.tooMany, 'error')
   if (r.kind === 'forbidden') return tell(T.noAccess, 'error')
@@ -231,11 +232,15 @@ async function handle(m, ticket) {
 
 // --- the list « À traiter » ------------------------------------------------------------------------------------------
 
-/** A line under the list's title (« non actualisée », a row's outcome, « Fil résolu. »). */
-function note(text, cls = 'muted') {
-  listNote = text ? { text, cls } : null
+/** A line under the list's title. An OUTCOME (a resolve's result, a row's lookup) stays until the receptionist acts
+ *  again; a TRANSIENT line (recherche, actualisation, non actualisée) is what a background read replaces. */
+function note(text, cls = 'muted', outcome = false) {
+  listNote = text ? { text, cls, outcome } : null
   if (mode === 'list' && listStatus?.isConnected) say(listStatus, text ?? '', cls)
 }
+
+/** A background read's own line, never over an outcome. */
+const readNote = (text, cls) => { if (!listNote?.outcome) note(text, cls) }
 
 function renderList() {
   listStatus = null
@@ -280,7 +285,7 @@ function toList(noteArg = null, refresh = false) {
   session.ticket() // and the detail's answers still in flight are void
   mode = 'list'
   confirmFrom = null
-  listNote = noteArg
+  listNote = noteArg ? { ...noteArg, outcome: true } : null
   renderList()
   if (refresh) requestRead('refresh')
   else arm()
@@ -310,18 +315,24 @@ function arm() {
 
 function fire() {
   readTimer = null
-  if (mode !== 'list' || ctx === null || halted || reading) return
+  // a hidden panel reads nothing; it reads again when it is shown (the visibilitychange listener below)
+  if (mode !== 'list' || ctx === null || halted || reading || document.hidden) return
   if (!wanted) rateBlocked = false // the scheduled read: the next attempt after a 429
   const kind = wanted ?? 'refresh'
   wanted = null
   void readList(kind)
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && mode === 'list' && ctx !== null && !halted) requestRead('refresh')
+})
+
 async function readList(kind) {
   const t = session.listTicket()
   const more = kind === 'more' && list?.ctx === ctx && list.hasNext ? list : null
   reading = true
-  lastReadAt = Date.now()
+  const startedAt = Date.now()
+  lastReadAt = startedAt
   try {
     let botId = more?.botId
     if (!more) {
@@ -335,15 +346,18 @@ async function readList(kind) {
     const r = await toHandle(fetch, token, botId, page)
     if (!session.isListCurrent(t)) return
     if (r.kind !== 'ok') return listFailed(r)
+    // a client resolved while this read was in flight stays gone; what this read saw is not remembered any longer
+    const items = r.items.filter((i) => !(resolvedAt.get(i.threadId) >= startedAt))
+    for (const [id, at] of resolvedAt) if (at < startedAt) resolvedAt.delete(id)
     if (more) {
       const seen = new Set(more.items.map((i) => i.threadId)) // « Voir plus » never shows a client twice
-      more.items.push(...r.items.filter((i) => !seen.has(i.threadId)))
+      more.items.push(...items.filter((i) => !seen.has(i.threadId)))
       more.page = page
       more.hasNext = r.hasNext
     } else {
-      list = { ctx, botId, items: r.items, page: 1, hasNext: r.hasNext }
+      list = { ctx, botId, items, page: 1, hasNext: r.hasNext }
     }
-    listNote = null
+    if (!listNote?.outcome) listNote = null // an outcome stays until the receptionist acts again
     if (mode === 'list') renderList()
   } finally {
     reading = false
@@ -354,7 +368,7 @@ async function readList(kind) {
 function listFailed(r) {
   if (r.kind === 'expired') return expire()
   if (r.kind === 'not_a_register' || r.kind === 'forbidden') {
-    if (r.kind === 'not_a_register') session.markNotRegister(reg.spreadsheetId, reg.gid)
+    // nothing more is read for this register until it is reported again (tab return): a register bound later is seen then
     halted = r.kind === 'not_a_register' ? { text: T.notRegister, cls: 'muted' } : { text: T.noAccess, cls: 'error' }
     if (list?.ctx === ctx) list = null
     if (mode === 'list') renderList()
@@ -363,9 +377,9 @@ function listFailed(r) {
   if (r.kind === 'rate') {
     rateBlocked = true
     wanted = null
-    return note(T.notRefreshedRate, 'error')
+    return readNote(T.notRefreshedRate, 'error')
   }
-  note(T.notRefreshed, 'error') // an older runtime's answer (no echo), a network failure, a timeout: the list stays
+  readNote(T.notRefreshed, 'error') // an older runtime's answer (no echo), a network failure, a timeout: the list stays
 }
 
 // --- a row's detail ----------------------------------------------------------------------------------------------------
@@ -492,6 +506,7 @@ function confirmResolve(c) {
     if (!current()) return
     if (w.kind === 'expired') return expire()
     if (w.kind === 'ok') {
+      resolvedAt.set(shown.threadId, Date.now())
       drop(shown.threadId) // the client leaves the list at once (plan §7 n° 4)
       if (c.from === 'list') return toList({ text: T.resolved, cls: 'ok' })
       mode = 'detail'

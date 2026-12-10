@@ -37,9 +37,18 @@ function fakeChrome(initialToken) {
   return { chrome, store, ports, activate: (info) => activated.forEach((f) => f(info)) }
 }
 
+// each test imports a fresh panel: its document listeners are removed after the test, so an earlier panel never reacts
+const docListeners = []
+const addToDocument = document.addEventListener.bind(document)
+let hidden = false
+const setHidden = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')) }
+
 async function loadPanel(env) {
   document.body.innerHTML = '<header><button id="signout" hidden></button></header><main id="view"></main>'
   vi.stubGlobal('chrome', env.chrome)
+  vi.spyOn(document, 'addEventListener').mockImplementation((type, fn, o) => { docListeners.push([type, fn, o]); return addToDocument(type, fn, o) })
+  hidden = false
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
   vi.resetModules()
   await import('../extension/sidepanel.js')
   await vi.advanceTimersByTimeAsync(0)
@@ -57,7 +66,11 @@ beforeEach(() => {
     return c.signal
   })
 })
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => {
+  for (const [type, fn, o] of docListeners.splice(0)) document.removeEventListener(type, fn, o)
+  delete document.hidden
+  vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals()
+})
 
 // --- the fake Sens Ai API ----------------------------------------------------------------------------------------------
 
@@ -388,6 +401,60 @@ describe('list reads: one shared 15 s delay, page 1 again, de-duplicated, a 429 
     expect(s.calls('list')).toHaveLength(0)
     await detail(port)
     expect(s.calls('lookup')).toHaveLength(0)
+  })
+
+  it('a 404, then the owner binds the register: the next tab return reads it again and shows the list (plan §8 n° 4)', async () => {
+    let bound = false
+    const { env, s } = await open({ register: () => (bound ? json(200, { botId: 'bot-1' }) : json(404, { code: 'not_a_register' })) })
+    expect(view().textContent).toContain('n’est pas un registre')
+    bound = true
+    await vi.advanceTimersByTimeAsync(20000)
+    env.activate({ windowId: 1, tabId: 7 })
+    await flush()
+    env.ports.at(-1).push(sel('A1'))
+    await flush()
+    expect(s.calls('register')).toHaveLength(2)
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+  })
+
+  it('the 60 s read is skipped while the panel is hidden', async () => {
+    const { s } = await open()
+    setHidden(true)
+    await vi.advanceTimersByTimeAsync(180000)
+    expect(s.calls('list')).toHaveLength(1)
+  })
+
+  it('back to visible ⇒ one read, through the shared 15 s delay', async () => {
+    const { s } = await open()
+    setHidden(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    setHidden(false)
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(s.calls('list')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(s.calls('list')).toHaveLength(2)
+    setHidden(true)
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(s.calls('list')).toHaveLength(2)
+    setHidden(false)
+    await flush()
+    expect(s.calls('list')).toHaveLength(3)
+  })
+
+  it('« Actualiser » clicked during the read that receives a 429: no new attempt before the next scheduled read', async () => {
+    let answer
+    let n = 0
+    const { s } = await open({ list: () => (++n === 2 ? new Promise((r) => { answer = r }) : json(200, page([item(1)]))) })
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(15000) // read 2 starts at 15 s and waits
+    await vi.advanceTimersByTimeAsync(1000)
+    button('Actualiser').click() // asked during that read
+    answer(json(429, { code: 'rate_limited' }))
+    await flush()
+    await vi.advanceTimersByTimeAsync(58999) // until 74.999 s
+    expect(s.calls('list')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1) // 60 s after the refused read began
+    expect(s.calls('list')).toHaveLength(3)
   })
 
   it('no agent kept: every page-1 read asks the register first, so a register re-bound to another agent is followed (plan §8 n° 4)', async () => {
@@ -795,6 +862,48 @@ describe('the final click from the list: one read again, six comparisons, at mos
     expect(names()).toEqual(['Client 1', 'Client 2'])
     await vi.advanceTimersByTimeAsync(15000)
     expect(s.calls('list')).toHaveLength(2)
+  })
+
+  it('the outcome survives the re-read it triggers (last read > 15 s old); the next « Actualiser » replaces it', async () => {
+    const { s } = await open({ locate: (cid) => located(cid, item(1, { messagesCount: 4 })) })
+    await vi.advanceTimersByTimeAsync(20000)
+    await listConfirmYes(1)
+    expect(s.calls('list')).toHaveLength(2) // the re-read ran at once
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(view().textContent).toContain('Ce client a écrit, ou a été pris en charge, depuis')
+    button('Actualiser').click()
+    expect(view().textContent).not.toContain('Ce client a écrit')
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(s.calls('list')).toHaveLength(3)
+    expect(view().textContent).not.toContain('Actualisation…')
+  })
+
+  it('« Fil résolu. » stays through the next 60 s read; a failed background read does not replace it either', async () => {
+    let n = 0
+    const { s } = await open({ list: () => (++n === 3 ? json(503, {}) : json(200, page(n === 1 ? [item(1), item(2)] : [item(2)]))) })
+    await listConfirmYes(1)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('list')).toHaveLength(2)
+    expect(view().textContent).toContain('Fil résolu.')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('list')).toHaveLength(3)
+    expect(view().textContent).toContain('Fil résolu.')
+  })
+
+  it('a list read in flight answered after a 200: the client just resolved stays gone; a later read may list it again', async () => {
+    let answer
+    let n = 0
+    const { s } = await open({ list: () => (++n === 2 ? new Promise((r) => { answer = r }) : json(200, page([item(1), item(2)]))) })
+    await vi.advanceTimersByTimeAsync(60000) // the 60 s read is in flight
+    await listConfirmYes(1)
+    expect(s.calls('resolve')).toHaveLength(1)
+    expect(names()).toEqual(['Client 2'])
+    answer(json(200, page([item(1), item(2)]))) // read before the resolve was written
+    await flush()
+    expect(names()).toEqual(['Client 2'])
+    await vi.advanceTimersByTimeAsync(60000) // started after the 200: a new request of that client is shown
+    expect(s.calls('list')).toHaveLength(3)
+    expect(names()).toEqual(['Client 1', 'Client 2'])
   })
 
   it('unchanged ⇒ one POST for that thread of that agent, only after the read; the client leaves the list at once', async () => {
