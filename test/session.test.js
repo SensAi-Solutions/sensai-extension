@@ -11,7 +11,18 @@ describe('session — no answer shown out of its generation or selection', () =>
     const f = s.follow()
     expect(s.isCurrent(f)).toBe(true)
   })
-  it('a reset (token or tab change) voids every ticket and forgets « not a register »', () => {
+  it('a tab / port change only voids the tickets: « not a register » and the lookup allowance stay (Codex relays r1 #1)', () => {
+    const s = createSession({ now: () => 0 })
+    const t = s.ticket()
+    s.markNotRegister('S', 3)
+    for (let i = 0; i < LOOKUPS_PER_MIN; i++) s.allowLookup()
+    s.invalidate()
+    expect(s.isCurrent(t)).toBe(false)
+    expect(s.isNotRegister('S', 3)).toBe(true)
+    expect(s.allowLookup()).toBe(false)
+  })
+
+  it('a reset (token change) voids every ticket and forgets « not a register »', () => {
     const s = createSession()
     const t = s.ticket()
     s.markNotRegister('S', 3)

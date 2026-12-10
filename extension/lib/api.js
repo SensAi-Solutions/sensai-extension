@@ -32,6 +32,7 @@ export const login = (f, email, password) => guard(async () => {
 export const lookup = (f, token, q) => guard(async () => {
   const { status, data } = await call(f, '/api/registre/lookup', { method: 'POST', token, body: q })
   if (status === 401) return { kind: 'expired' }
+  if (status === 403) return { kind: 'forbidden' }
   if (status === 404) return { kind: 'not_a_register' }
   if (status === 409) return { kind: 'unreachable' }
   if (status === 429) return { kind: 'rate' }

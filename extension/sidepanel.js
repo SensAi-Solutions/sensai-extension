@@ -90,7 +90,7 @@ function disconnect() {
 
 async function bindActiveTab() {
   disconnect()
-  session.reset()
+  session.invalidate()
   const [tab] = await chrome.tabs.query({ active: true, windowId })
   tabId = tab?.id ?? null
   if (!token) return renderLogin('')
@@ -104,7 +104,7 @@ async function bindActiveTab() {
     void chrome.runtime.lastError // a tab without a register: no content script answers
     if (port !== p) return
     port = null
-    session.reset()
+    session.invalidate()
     message(T.openSheet)
   })
   try { p.postMessage({ type: 'current' }) } catch { /* the disconnect handler shows the message */ }
@@ -139,6 +139,7 @@ async function handle(m, ticket) {
   if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
   if (r.kind === 'unreachable') return message(T.unreachable, 'error')
   if (r.kind === 'rate') return message(T.tooMany, 'error')
+  if (r.kind === 'forbidden') return message(T.noAccess, 'error')
   if (r.kind === 'expired') return expire()
   return message(T.network, 'error')
 }

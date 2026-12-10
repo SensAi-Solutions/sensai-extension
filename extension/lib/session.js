@@ -9,8 +9,11 @@ export function createSession({ now = Date.now } = {}) {
   let notRegisters = new Set()
   let stamps = []
   return {
-    /** Forget everything shown, cached or in flight (token changed, tab changed, port lost). */
+    /** The token changed: forget everything shown, cached or in flight — the next account starts clean. */
     reset() { generation += 1; selection += 1; notRegisters = new Set(); stamps = [] },
+    /** The tab, its page or the port changed: void what is in flight, but keep the account's « not a register » memory
+     *  and its lookup allowance (switching tabs must not re-query rejected sheets nor refill the allowance). */
+    invalidate() { generation += 1; selection += 1 },
     /** A ticket for a request about the CURRENT selection. */
     ticket() { selection += 1; return { generation, selection } },
     /** A ticket for a follow-up of the shown selection (the resolve flow): no new selection. */

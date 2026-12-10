@@ -37,7 +37,7 @@ describe('lookup', () => {
     expect(s.calls[0].init.headers.authorization).toBe('Bearer jwt')
     expect(JSON.parse(s.calls[0].init.body)).toEqual(q)
     const cases = [[[200, { state: 'not_a_request' }], 'not_a_request'], [[401, {}], 'expired'], [[404, {}], 'not_a_register'],
-      [[409, {}], 'unreachable'], [[429, {}], 'rate'], [[503, {}], 'error'], [[200, { state: 'ok', botId: '../x', conversationId: 'c' }], 'error']]
+      [[409, {}], 'unreachable'], [[429, {}], 'rate'], [[503, {}], 'error'], [[403, {}], 'forbidden'], [[200, { state: 'ok', botId: '../x', conversationId: 'c' }], 'error']]
     for (const [answer, kind] of cases) expect((await lookup(server(answer).f, 'jwt', q)).kind).toBe(kind)
   })
 })

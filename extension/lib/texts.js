@@ -12,6 +12,7 @@ export const T = {
   notRegister: 'Cet onglet n’est pas un registre Sens Ai.',
   noRequest: 'Ligne sans demande Sens Ai.',
   gone: 'Demande introuvable ou hors de votre périmètre.',
+  noAccess: 'Votre compte Sens Ai n’a pas accès à la boîte de réception. Demandez-le au responsable du compte.',
   tooMany: 'Trop de recherches, patientez une minute.',
   expired: 'Session expirée, reconnectez-vous.',
   unreachable: 'Le registre n’est plus accessible à Sens Ai. Prévenez le responsable de l’établissement.',
