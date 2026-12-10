@@ -220,6 +220,12 @@ describe('the list « À traiter » is the home', () => {
     expect(c.querySelector('.name').textContent).toBe('Client sans nom')
   })
 
+  it('a summary cut by the runtime at 240 code points (480 UTF-16 units with emoji) is listed and shown whole', async () => {
+    const emoji = '🙂'.repeat(240)
+    await open({ list: () => json(200, page([item(1, { requestSummary: emoji })])) })
+    expect(items()[0].querySelector('.summary').textContent).toBe(emoji)
+  })
+
   it('« Ouvrir » opens the conversation of the request (requestKey) in the inbox, in a new tab', async () => {
     await open({ list: () => json(200, page([item(1, { requestKey: 'conv-abc/3' })])) })
     const a = items()[0].querySelector('a')

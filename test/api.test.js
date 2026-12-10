@@ -126,10 +126,20 @@ describe('toHandle — one page of the « À traiter » list (contract B)', () =
     expect((await toHandle(server([200, page([raw({ threadId: 't-0' }), raw(o)])]).f, 'jwt', 'bot-1', 1)).kind).toBe('error')
   })
 
-  it('cuts the texts it shows (summary, excerpt) to 240 characters', async () => {
-    const r = await toHandle(server([200, page([raw({ requestSummary: 'a'.repeat(400), lastUserMessageExcerpt: 'b'.repeat(400) })])]).f, 'jwt', 'bot-1', 1)
-    expect(r.items[0].requestSummary).toHaveLength(240)
-    expect(r.items[0].lastUserMessageExcerpt).toHaveLength(240)
+  it('keeps the summary and the excerpt whole: the runtime cuts them at 240 code points, up to 480 UTF-16 units with emoji', async () => {
+    const emoji = '🙂'.repeat(240) // 240 code points, 480 UTF-16 units: never refused, never split in the middle of a pair
+    const r = await toHandle(server([200, page([raw({ requestSummary: emoji, lastUserMessageExcerpt: emoji })])]).f, 'jwt', 'bot-1', 1)
+    expect(r.kind).toBe('ok')
+    expect(r.items[0].requestSummary).toBe(emoji)
+    expect(r.items[0].lastUserMessageExcerpt).toBe(emoji)
+  })
+
+  it('a summary is a string or null: anything else is null, the item is kept', async () => {
+    for (const v of [null, undefined, 42, { x: 1 }]) {
+      const r = await toHandle(server([200, page([raw({ requestSummary: v, lastUserMessageExcerpt: v })])]).f, 'jwt', 'bot-1', 1)
+      expect(r.kind).toBe('ok')
+      expect(r.items[0]).toMatchObject({ requestSummary: null, lastUserMessageExcerpt: null })
+    }
   })
 
   it('maps the other answers to a closed kind; never calls with a malformed agent or page', async () => {

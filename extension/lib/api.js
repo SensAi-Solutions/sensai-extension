@@ -30,6 +30,7 @@ const guard = async (run) => {
 }
 
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : null)
+const str = (v) => (typeof v === 'string' ? v : null)
 const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null)
 
 /** What the panel keeps of an inbox thread (the locator's item, a list item). A missing or malformed value is null, never
@@ -102,9 +103,10 @@ export const toHandle = (f, token, botId, page) => guard(async () => {
       ...t,
       channelsUsed: Array.isArray(x.channelsUsed) ? x.channelsUsed.filter((c) => typeof c === 'string').slice(0, 8) : [],
       assignedToName: text(x.assignedToName, 80),
-      lastUserMessageExcerpt: text(x.lastUserMessageExcerpt, 240),
+      // both cut by the runtime at 240 code points (up to 480 UTF-16 units with emoji): kept whole, shown as text only
+      lastUserMessageExcerpt: str(x.lastUserMessageExcerpt),
       requestAt: Number.isFinite(x.requestAt) ? x.requestAt : null,
-      requestSummary: text(x.requestSummary, 240),
+      requestSummary: str(x.requestSummary),
       lastUserAt: Number.isFinite(x.lastUserAt) ? x.lastUserAt : null,
     })
   }
