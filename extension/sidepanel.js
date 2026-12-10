@@ -49,6 +49,9 @@ function renderLogin(notice) {
     const r = await login(fetch, email.value.trim(), password.value)
     password.value = ''
     submit.disabled = false
+    // a late answer never overwrites another sign-in (or a sign-out) that happened meanwhile, in this or another panel:
+    // stored only while THIS form is still the one on screen and the panel is still signed out (Codex extension r1 #1)
+    if (!form.isConnected || token !== null) return
     if (r.kind === 'ok') await chrome.storage.session.set({ token: r.token })
     else err.textContent = r.kind === 'credentials' ? T.badCredentials : r.kind === 'rate' ? T.tooManyLogins : T.network
   })
@@ -93,12 +96,12 @@ async function bindActiveTab() {
   disconnect()
   session.invalidate()
   if (!token) return // signed out: the sign-in form stays as it is (typed e-mail, « session expirée » notice)
+  message(T.openSheet) // nothing of the previous tab stays clickable while the new one is found
   const mine = ++bindSeq
   const [tab] = await chrome.tabs.query({ active: true, windowId })
   if (mine !== bindSeq || !token) return // a newer bind (or a sign-out) took over meanwhile
   disconnect()
   tabId = tab?.id ?? null
-  message(T.openSheet)
   if (tabId === null) return
   let p
   try { p = chrome.tabs.connect(tabId, { name: 'registre' }) } catch { return }
@@ -128,6 +131,7 @@ function onSelection(m) {
   const key = rowKey(m, parseNameBox(m.nameBox))
   if (key && session.sameRow(key)) return
   session.forgetRow() // another row (A → B → A within the debounce must look A up again)
+  render() // the previous row's actions go at once: never a click on row 9 while row 10 is selected (Codex r1 #3)
   clearTimeout(debounce)
   const ticket = session.ticket() // a newer selection voids every older answer at once
   debounce = setTimeout(() => { void handle(m, ticket) }, DEBOUNCE_MS)

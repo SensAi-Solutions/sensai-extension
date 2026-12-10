@@ -10,6 +10,7 @@
     "package": "bash scripts/package.sh"
   },
   "devDependencies": {
+    "happy-dom": "^20",
     "vitest": "^4.0.0"
   }
 }
