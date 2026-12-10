@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panneau Sens Ai pour votre registre Google Sheets</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 760px; margin: 0 auto; padding: 24px 18px 60px; color: #1f2937; }
+  h1 { font-size: 26px; } h2 { font-size: 20px; margin-top: 32px; }
+  code, .hash { font-family: ui-monospace, Menlo, monospace; background: #f3f4f6; padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+  .note { background: #eff6ff; border-left: 4px solid #1d4ed8; padding: 10px 14px; }
+  .warn { background: #fef2f2; border-left: 4px solid #b91c1c; padding: 10px 14px; }
+  li { margin: 6px 0; }
+</style>
+</head>
+<body>
+<h1>Le panneau Sens&nbsp;Ai de votre registre</h1>
+<p>Chaque demande que votre agent Sens&nbsp;Ai prend pour l’équipe (un appel, un message) s’ajoute en une ligne dans le
+registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du registre dans Chrome, reconnaît la ligne que
+vous sélectionnez et vous propose « Ouvrir la conversation » et « Résoudre le fil ».</p>
+
+<h2>1. Installer le panneau (Chrome)</h2>
+<ol>
+  <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">publiée à chaque version</span>.</li>
+  <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
+  <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
+  <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
+</ol>
+<p class="note">Un Chrome géré par une entreprise peut interdire les extensions non empaquetées : demandez alors à votre service informatique de l’autoriser.</p>
+
+<h2>2. Se connecter</h2>
+<p>Connectez-vous avec l’adresse e-mail et le <strong>mot de passe</strong> de votre compte Sens&nbsp;Ai. Le panneau garde la
+session jusqu’à la fermeture de Chrome ; « Se déconnecter » l’efface de ce navigateur seulement. Sur un poste partagé,
+déconnectez-vous en partant.</p>
+
+<h2>3. Utiliser le panneau</h2>
+<ul>
+  <li>Ouvrez le registre et cliquez sur une ligne : le panneau affiche « Demande Sens Ai — ligne … ».</li>
+  <li>« Ouvrir la conversation » ouvre l’échange complet dans votre boîte de réception Sens&nbsp;Ai.</li>
+  <li>« Résoudre le fil… » vous demande de confirmer en nommant le client, puis clôt tous les échanges de ce client.</li>
+  <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
+  <li>Gardez au plus deux onglets de boîte de réception Sens&nbsp;Ai ouverts en même temps par établissement.</li>
+</ul>
+
+<h2>4. Les règles du registre</h2>
+<ul>
+  <li><strong>Ne triez pas l’onglet « Registre »</strong> : utilisez « Données → Vues filtrées ». L’onglet est protégé ; un tri y est refusé sans message.</li>
+  <li>Ne supprimez pas une ligne : videz-la si besoin. Ne modifiez pas la colonne A (« ID Sens Ai »).</li>
+  <li>Vos propres notes vont dans un autre onglet du même fichier.</li>
+  <li>Le fichier doit rester partagé en écriture avec le robot Sens&nbsp;Ai : <code>sensai-registre@sensai-production.iam.gserviceaccount.com</code>. Un Google Workspace qui interdit le partage hors de l’entreprise doit autoriser cette adresse.</li>
+</ul>
+
+<h2>5. Effacer les données d’une personne</h2>
+<p class="warn">Quand une personne demande l’effacement de ses données, attendez <strong>70 minutes après avoir reçu sa
+demande</strong>, puis videz toutes ses lignes du registre. Ne vous fiez pas à la colonne « Reçu le » : elle donne le début de
+la conversation, pas l’arrivée de la ligne. Si la personne recontacte votre établissement plus tard, une nouvelle ligne
+apparaît : c’est normal.</p>
+
+<h2>6. Besoin d’aide</h2>
+<p>Pour toute question sur le registre ou le panneau, contactez Sens&nbsp;Ai depuis <a href="https://www.sens-ai.biz">sens-ai.biz</a>.</p>
+</body>
+</html>

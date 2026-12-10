@@ -1,0 +1,202 @@
+// The side panel (plan sensai-solutions/docs/plans/2026-12-10-registre-panneau-l1-l2-plan.md v0.4 §3.3). Deliberately small:
+// at a selection it RECOGNISES the row (one lookup, one Google read by Sens Ai's robot) and offers « Ouvrir la conversation »
+// and « Résoudre le fil… »; the client's name and the thread's state are read only at that click. Text only (textContent),
+// never parsed HTML. Every answer is shown only if its ticket is still current (token, tab and selection unchanged).
+import { parseNameBox } from './lib/selection.js'
+import { createSession, maskIdentifier } from './lib/session.js'
+import { login, lookup, threadOf, resolveThread, conversationUrl } from './lib/api.js'
+import { T } from './lib/texts.js'
+
+const view = document.getElementById('view')
+const signout = document.getElementById('signout')
+const session = createSession()
+const DEBOUNCE_MS = 600
+let token = null
+let windowId = null
+let tabId = null
+let port = null
+let debounce = null
+let expiredNotice = false
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'text') e.textContent = v
+    else if (k === 'class') e.className = v
+    else e.setAttribute(k, v)
+  }
+  for (const c of children) if (c !== null && c !== undefined) e.append(c)
+  return e
+}
+const render = (...nodes) => view.replaceChildren(...nodes)
+const message = (text, cls = 'muted') => render(el('p', { class: cls, text }))
+const say = (node, text, cls) => { node.className = cls; node.textContent = text }
+
+// --- sign-in and the token's life (chrome.storage.session: gone when the browser closes, unreadable by the page) -----
+
+function renderLogin(notice) {
+  signout.hidden = true
+  const email = el('input', { type: 'email', autocomplete: 'username', required: '' })
+  const password = el('input', { type: 'password', autocomplete: 'current-password', required: '' })
+  const submit = el('button', { type: 'submit', class: 'primary', text: T.signIn })
+  const err = el('p', { class: 'error', role: 'alert', text: notice || '' })
+  const form = el('form', {}, el('p', { text: T.loginIntro }), el('label', {}, T.email, email), el('label', {}, T.password, password), submit, err)
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    submit.disabled = true
+    err.textContent = ''
+    const r = await login(fetch, email.value.trim(), password.value)
+    password.value = ''
+    submit.disabled = false
+    if (r.kind === 'ok') await chrome.storage.session.set({ token: r.token })
+    else err.textContent = r.kind === 'credentials' ? T.badCredentials : r.kind === 'rate' ? T.tooManyLogins : T.network
+  })
+  render(form)
+  email.focus()
+}
+
+/** Every token change (sign-in, sign-out, 401 — in this panel or another one) resets every open panel. */
+async function setToken(next) {
+  token = typeof next === 'string' && next ? next : null
+  session.reset()
+  if (!token) {
+    disconnect()
+    renderLogin(expiredNotice ? T.expired : '')
+    expiredNotice = false
+    return
+  }
+  signout.hidden = false
+  await bindActiveTab()
+}
+
+/** A 401: the token is dropped here only (never /auth/logout: it would also end the dashboard's sessions). */
+function expire() {
+  expiredNotice = true
+  void chrome.storage.session.remove('token')
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && Object.hasOwn(changes, 'token')) void setToken(changes.token.newValue ?? null)
+})
+signout.addEventListener('click', () => { void chrome.storage.session.remove('token') })
+
+// --- the panel follows the ACTIVE tab of its own window ------------------------------------------------------------
+
+function disconnect() {
+  clearTimeout(debounce)
+  if (port) try { port.disconnect() } catch { /* already gone */ }
+  port = null
+}
+
+async function bindActiveTab() {
+  disconnect()
+  session.reset()
+  const [tab] = await chrome.tabs.query({ active: true, windowId })
+  tabId = tab?.id ?? null
+  if (!token) return renderLogin('')
+  message(T.openSheet)
+  if (tabId === null) return
+  let p
+  try { p = chrome.tabs.connect(tabId, { name: 'registre' }) } catch { return }
+  port = p
+  p.onMessage.addListener((m) => { if (port === p) onSelection(m) })
+  p.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError // a tab without a register: no content script answers
+    if (port !== p) return
+    port = null
+    session.reset()
+    message(T.openSheet)
+  })
+  try { p.postMessage({ type: 'current' }) } catch { /* the disconnect handler shows the message */ }
+}
+
+chrome.tabs.onActivated.addListener((info) => { if (info.windowId === windowId) void bindActiveTab() })
+chrome.tabs.onUpdated.addListener((id, info) => { if (id === tabId && info.status === 'complete') void bindActiveTab() })
+
+// --- a selection: one lookup, the row recognised or not ------------------------------------------------------------
+
+function onSelection(m) {
+  if (!m || m.type !== 'selection') return
+  clearTimeout(debounce)
+  const ticket = session.ticket() // a newer selection voids every older answer at once
+  debounce = setTimeout(() => { void handle(m, ticket) }, DEBOUNCE_MS)
+}
+
+async function handle(m, ticket) {
+  if (!session.isCurrent(ticket)) return
+  if (!token) return renderLogin('')
+  if (typeof m.spreadsheetId !== 'string' || !Number.isSafeInteger(m.gid)) return message(T.openSheet)
+  if (session.isNotRegister(m.spreadsheetId, m.gid)) return message(T.notRegister)
+  const sel = parseNameBox(m.nameBox)
+  if (sel.kind === 'multi') return message(T.oneRow)
+  if (sel.kind !== 'row') return message(T.pickRow)
+  if (!session.allowLookup()) return message(T.tooMany, 'error')
+  message(T.looking)
+  const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
+  if (!session.isCurrent(ticket)) return
+  if (r.kind === 'ok') return renderRequest(ticket, { row: sel.row, botId: r.botId, conversationId: r.conversationId })
+  if (r.kind === 'not_a_request') return message(T.noRequest)
+  if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
+  if (r.kind === 'unreachable') return message(T.unreachable, 'error')
+  if (r.kind === 'rate') return message(T.tooMany, 'error')
+  if (r.kind === 'expired') return expire()
+  return message(T.network, 'error')
+}
+
+function renderRequest(ticket, req) {
+  const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.openConversation })
+  const resolve = el('button', { type: 'button', class: 'primary', text: T.resolve })
+  const status = el('p', { role: 'status' })
+  resolve.addEventListener('click', () => { void startResolve(ticket, req, resolve, status) })
+  render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open, resolve), status)
+}
+
+// --- « Résoudre le fil… »: the thread read at the click, a named confirmation, then the runtime's resolve ------------
+
+async function startResolve(ticket, req, button, status) {
+  if (!session.isCurrent(ticket)) return
+  button.disabled = true
+  say(status, T.looking, 'muted')
+  const r = await threadOf(fetch, token, req.conversationId)
+  if (!session.isCurrent(ticket)) return
+  button.disabled = false
+  if (r.kind === 'expired') return expire()
+  if (r.kind === 'rate') return say(status, T.tooMany, 'error')
+  if (r.kind === 'gone') return say(status, T.gone, 'error')
+  if (r.kind !== 'ok') return say(status, T.network, 'error')
+  // the thread must be the one of the register's agent (the lookup's), else the row does not name a Sens Ai request
+  if (r.item.botId !== req.botId) return say(status, T.noRequest, 'error')
+  if (r.item.status === 'resolved') return say(status, T.alreadyResolved, 'muted')
+  confirmResolve(ticket, req, r.item)
+}
+
+function confirmResolve(ticket, req, item) {
+  const name = item.displayName && item.displayName.trim() ? item.displayName.trim().slice(0, 80) : T.thisClient
+  const yes = el('button', { type: 'button', class: 'danger', text: T.yes })
+  const no = el('button', { type: 'button', class: 'secondary', text: T.no })
+  const status = el('p', { role: 'status' })
+  no.addEventListener('click', () => { if (session.isCurrent(ticket)) renderRequest(ticket, req) })
+  yes.addEventListener('click', async () => {
+    if (!session.isCurrent(ticket)) return
+    yes.disabled = true
+    no.disabled = true
+    yes.textContent = T.resolving
+    // the button carries the thread and the agent of the request SHOWN (never re-read at the click)
+    const r = await resolveThread(fetch, token, item.botId, item.threadId)
+    if (!session.isCurrent(ticket)) return
+    if (r.kind === 'expired') return expire()
+    if (r.kind === 'ok') return render(el('h2', { text: T.request(req.row) }), el('p', { class: 'ok', role: 'status', text: T.resolved }))
+    yes.disabled = false
+    no.disabled = false
+    yes.textContent = T.yes
+    say(status, r.kind === 'refused' && r.message ? r.message : T.resolveFailed, 'error')
+  })
+  render(el('h2', { text: T.request(req.row) }), el('p', { text: T.confirm(name, maskIdentifier(item.strongIdentifier)) }),
+    el('div', { class: 'actions' }, yes, no), status)
+  no.focus()
+}
+
+// --- start ---------------------------------------------------------------------------------------------------------
+windowId = (await chrome.windows.getCurrent()).id
+const stored = await chrome.storage.session.get('token')
+await setToken(stored.token ?? null)
