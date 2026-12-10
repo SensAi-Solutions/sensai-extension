@@ -135,9 +135,11 @@ describe('selection', () => {
     const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
     port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
     await vi.advanceTimersByTimeAsync(600)
+    const asked = f.mock.calls.length // the lookup, then the thread's state (owner D8)
+    expect(asked).toBe(2)
     port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'C9' })
     await vi.advanceTimersByTimeAsync(600)
-    expect(f).toHaveBeenCalledTimes(1)
+    expect(f).toHaveBeenCalledTimes(asked)
     expect(view().querySelector('a')).not.toBeNull()
   })
 })
@@ -237,5 +239,82 @@ describe('« Résoudre » reads the sheet’s selection again before resolving (
     port.push({ type: 'checked', id: check.id, spreadsheetId: sid, gid: 7, nameBox: 'A9' })
     await vi.advanceTimersByTimeAsync(0)
     expect(resolves(f)).toHaveLength(0)
+  })
+})
+
+describe('the thread’s state is shown as soon as a row is recognised (owner D8, live test 12-10)', () => {
+  const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
+  const thread = (status) => ({ conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status, displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })
+  const api = (inbox) => vi.fn(async (url) => {
+    const u = String(url)
+    if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
+    if (u.includes('/api/inbox?')) return inbox()
+    return json(500, {})
+  })
+  async function select(f, nameBox = 'A9') {
+    const env = fakeChrome('jwt')
+    vi.stubGlobal('fetch', f)
+    await loadPanel(env)
+    const port = env.ports.at(-1)
+    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox })
+    await vi.advanceTimersByTimeAsync(600)
+    return { env, port }
+  }
+
+  it('a resolved thread ⇒ « Ce fil est déjà résolu. », no resolve button, the conversation link stays; the name is not shown', async () => {
+    await select(api(() => json(200, thread('resolved'))))
+    expect(view().textContent).toContain('ligne 9')
+    expect(view().textContent).toContain('Ce fil est déjà résolu.')
+    expect(view().querySelector('a')?.getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
+    expect(view().querySelector('button')).toBeNull()
+    expect(view().textContent).not.toContain('Durand')
+  })
+
+  it('an open thread ⇒ « Résoudre le fil… », as before', async () => {
+    await select(api(() => json(200, thread('open'))))
+    expect(view().querySelector('button.primary')?.textContent).toBe('Résoudre le fil…')
+    expect(view().textContent).not.toContain('déjà résolu')
+  })
+
+  it('the thread cannot be read ⇒ the row still offers « Résoudre le fil… » (the click reads it again)', async () => {
+    await select(api(() => json(503, {})))
+    expect(view().querySelector('button.primary')?.textContent).toBe('Résoudre le fil…')
+  })
+
+  it('a 401 on the thread read ⇒ signed out with « Session expirée »', async () => {
+    await select(api(() => json(401, {})))
+    expect(view().querySelector('input[type=password]')).not.toBeNull()
+    expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('another row selected while the thread is read ⇒ the late answer is never shown', async () => {
+    let answer
+    const f = api(() => new Promise((r) => { answer = r }))
+    const { port } = await select(f)
+    port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
+    answer(json(200, thread('resolved')))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view().textContent).not.toContain('ligne 9')
+    expect(view().textContent).not.toContain('déjà résolu')
+  })
+})
+
+describe('the confirmation names the client once', () => {
+  it('a client known only by an e-mail (the inbox shows it as the name) ⇒ no « (…fr) » repeating its end (live test 12-10)', async () => {
+    const sid = '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g'
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      const u = String(url)
+      if (u.endsWith('/api/registre/lookup')) return json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })
+      if (u.includes('/api/inbox?')) return json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-1', status: 'open', displayName: 'jean@x.fr', strongIdentifier: 'jean@x.fr' }] })
+      return json(500, {})
+    }))
+    const env = fakeChrome('jwt')
+    await loadPanel(env)
+    env.ports.at(-1).push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(600)
+    view().querySelector('button.primary').click()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view().textContent).toContain('Résoudre le fil de jean@x.fr ?')
+    expect(view().textContent).not.toContain('(…fr)')
   })
 })

@@ -157,7 +157,7 @@ async function handle(m, ticket) {
   message(T.looking)
   const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
   if (!session.isCurrent(ticket)) return
-  if (r.kind === 'ok') return renderRequest(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
+  if (r.kind === 'ok') return showRequest(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
   if (r.kind === 'not_a_request') return message(T.noRequest)
   session.forgetRow() // a failed lookup can be asked again by coming back to the row
   if (r.kind === 'not_a_register') { session.markNotRegister(m.spreadsheetId, m.gid); return message(T.notRegister) }
@@ -166,6 +166,20 @@ async function handle(m, ticket) {
   if (r.kind === 'forbidden') return message(T.noAccess, 'error')
   if (r.kind === 'expired') return expire()
   return message(T.network, 'error')
+}
+
+/** The thread's state is read as soon as the row is recognised (owner D8, 12-10): a resolved thread offers no button. Only
+ *  its state is used here — the client's name is still read and shown at « Résoudre le fil… » only. A read that fails
+ *  leaves the button: the click reads the thread again. */
+async function showRequest(ticket, req) {
+  const t = await threadOf(fetch, token, req.conversationId)
+  if (!session.isCurrent(ticket)) return
+  if (t.kind === 'expired') return expire()
+  if (t.kind === 'ok' && decideResolve(t.item, req) === 'already_resolved') {
+    const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.openConversation })
+    return render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open), el('p', { class: 'muted', role: 'status', text: T.alreadyResolved }))
+  }
+  renderRequest(ticket, req)
 }
 
 function renderRequest(ticket, req) {
@@ -212,6 +226,8 @@ async function startResolve(ticket, req, button, status) {
 
 function confirmResolve(ticket, req, item) {
   const name = item.displayName && item.displayName.trim() ? item.displayName.trim().slice(0, 80) : T.thisClient
+  // the inbox names a client known only by its e-mail / phone with that identifier: its masked end would repeat it
+  const mask = item.displayName?.trim() === item.strongIdentifier?.trim() ? '' : maskIdentifier(item.strongIdentifier)
   const yes = el('button', { type: 'button', class: 'danger', text: T.yes })
   const no = el('button', { type: 'button', class: 'secondary', text: T.no })
   const status = el('p', { role: 'status' })
@@ -233,7 +249,7 @@ function confirmResolve(ticket, req, item) {
     if (r.kind === 'ok') return render(el('h2', { text: T.request(req.row) }), el('p', { class: 'ok', role: 'status', text: T.resolved }))
     retry(r.kind === 'refused' && r.message ? r.message : T.resolveFailed)
   })
-  render(el('h2', { text: T.request(req.row) }), el('p', { text: T.confirm(name, maskIdentifier(item.strongIdentifier)) }),
+  render(el('h2', { text: T.request(req.row) }), el('p', { text: T.confirm(name, mask) }),
     el('div', { class: 'actions' }, yes, no), status)
   no.focus()
 }
