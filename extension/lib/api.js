@@ -45,7 +45,8 @@ export const lookup = (f, token, q) => guard(async () => {
   return { kind: 'error' }
 })
 
-/** The thread of a conversation, read at the resolve click (the inbox's own locator, scope re-checked server-side). */
+/** The thread of a conversation, read when its row is shown and again at the resolve click (the inbox's own locator, scope
+ *  re-checked server-side). */
 export const threadOf = (f, token, conversationId) => guard(async () => {
   if (!ID.test(conversationId)) return { kind: 'gone' }
   const { status, data } = await call(f, `/api/inbox?conversation_id=${encodeURIComponent(conversationId)}`, { token })

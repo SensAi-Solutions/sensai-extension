@@ -1,7 +1,8 @@
 // The side panel (plan sensai-solutions/docs/plans/2026-12-10-registre-panneau-l1-l2-plan.md v0.4 §3.3). Deliberately small:
 // at a selection it RECOGNISES the row (one lookup, one Google read by Sens Ai's robot) and offers « Ouvrir la conversation »
-// and « Résoudre le fil… »; the client's name and the thread's state are read only at that click. Text only (textContent),
-// never parsed HTML. Every answer is shown only if its ticket is still current (token, tab and selection unchanged).
+// and « Résoudre le fil… » (or « déjà résolu »: the thread is read when the row is shown, and again at the click); the
+// client's name is shown only in the click's confirmation. Text only (textContent), never parsed HTML. Every answer is
+// shown only if its ticket is still current (token, tab and selection unchanged).
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve } from './lib/session.js'
 import { login, lookup, threadOf, resolveThread, conversationUrl } from './lib/api.js'
@@ -168,14 +169,16 @@ async function handle(m, ticket) {
   return message(T.network, 'error')
 }
 
-/** The thread's state is read as soon as the row is recognised (owner D8, 12-10): a resolved thread offers no button. Only
- *  its state is used here — the client's name is still read and shown at « Résoudre le fil… » only. A read that fails
- *  leaves the button: the click reads the thread again. */
+/** The thread is read as soon as the row is recognised (owner D8, 12-10): a resolved thread offers no button, a thread of
+ *  another agent is no request of this register. The read brings the client's name too, but it is neither shown nor kept
+ *  here: it is shown at « Résoudre le fil… » only, from the click's own read. A read that fails leaves the button. */
 async function showRequest(ticket, req) {
   const t = await threadOf(fetch, token, req.conversationId)
   if (!session.isCurrent(ticket)) return
   if (t.kind === 'expired') return expire()
-  if (t.kind === 'ok' && decideResolve(t.item, req) === 'already_resolved') {
+  const decision = t.kind === 'ok' ? decideResolve(t.item, req) : null
+  if (decision === 'mismatch') return message(T.noRequest) // a thread of another agent: not a request of this register
+  if (decision === 'already_resolved') {
     const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.openConversation })
     return render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open), el('p', { class: 'muted', role: 'status', text: T.alreadyResolved }))
   }

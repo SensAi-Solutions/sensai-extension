@@ -37,7 +37,7 @@ export function createSession({ now = Date.now } = {}) {
   }
 }
 
-/** What the thread read at « Résoudre le fil… » allows: it must be the register's agent's (else the row names no
+/** What a thread read (when the row is shown, and at « Résoudre le fil… ») allows: it must be the register's agent's (else the row names no
  *  request of this register), and not already resolved. */
 export function decideResolve(item, req) {
   if (item.botId !== req.botId) return 'mismatch'

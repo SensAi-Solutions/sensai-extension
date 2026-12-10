@@ -166,7 +166,7 @@ describe('« Résoudre » reads the sheet’s selection again before resolving (
     await vi.advanceTimersByTimeAsync(600)
     view().querySelector('button.primary').click() // « Résoudre le fil… »
     await vi.advanceTimersByTimeAsync(0)
-    expect(view().textContent).toContain('Mme Durand')
+    expect(view().textContent).toContain('Mme Durand (…34)') // a real name keeps the identifier's masked end
     view().querySelector('button.danger').click() // « Résoudre »
     await vi.advanceTimersByTimeAsync(0)
     const check = port.posted.find((m) => m.type === 'check')
@@ -285,6 +285,22 @@ describe('the thread’s state is shown as soon as a row is recognised (owner D8
     await select(api(() => json(401, {})))
     expect(view().querySelector('input[type=password]')).not.toBeNull()
     expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('open at display, resolved meanwhile (inbox, another row) ⇒ the click reads it again: « déjà résolu », no confirmation', async () => {
+    const states = ['open', 'resolved']
+    await select(api(() => json(200, thread(states.shift() ?? 'resolved'))))
+    view().querySelector('button.primary').click()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view().textContent).toContain('Ce fil est déjà résolu.')
+    expect(view().querySelector('button.danger')).toBeNull()
+  })
+
+  it('a thread of another agent ⇒ « Ligne sans demande Sens Ai », no link and no button', async () => {
+    await select(api(() => json(200, { conversation_id: 'conv-9', data: [{ threadId: 'thr-9', botId: 'bot-2', status: 'open', displayName: 'Mme Durand', strongIdentifier: '+33612345634' }] })))
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    expect(view().querySelector('a')).toBeNull()
+    expect(view().querySelector('button')).toBeNull()
   })
 
   it('another row selected while the thread is read ⇒ the late answer is never shown', async () => {
