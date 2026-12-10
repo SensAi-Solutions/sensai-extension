@@ -6,6 +6,7 @@ function fakeChrome(initialToken) {
   const store = initialToken ? { token: initialToken } : {}
   const changed = []
   const ports = []
+  const activated = []
   const fire = (changes) => Promise.resolve().then(() => changed.forEach((l) => l(changes, 'session')))
   const chrome = {
     runtime: { lastError: undefined },
@@ -19,7 +20,7 @@ function fakeChrome(initialToken) {
         ports.push(port)
         return port
       },
-      onActivated: { addListener() {} }, onUpdated: { addListener() {} },
+      onActivated: { addListener: (f) => activated.push(f) }, onUpdated: { addListener() {} },
     },
     storage: {
       onChanged: { addListener: (f) => changed.push(f) },
@@ -30,7 +31,7 @@ function fakeChrome(initialToken) {
       },
     },
   }
-  return { chrome, store, ports }
+  return { chrome, store, ports, activate: (info) => activated.forEach((f) => f(info)) }
 }
 
 async function loadPanel(env) {
@@ -62,6 +63,24 @@ describe('sign-in', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(env.store.token).toBe('token-B')
   })
+
+  it('a late login answer never restores an account after a sign-in then a sign-out made meanwhile', async () => {
+    const env = fakeChrome(null)
+    let answer
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((r) => { answer = r })))
+    await loadPanel(env)
+    view().querySelector('input[type=email]').value = 'a@hotel.fr'
+    view().querySelector('input[type=password]').value = 'pw'
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await vi.advanceTimersByTimeAsync(0)
+    await env.chrome.storage.session.set({ token: 'token-B' })
+    await vi.advanceTimersByTimeAsync(0)
+    await env.chrome.storage.session.remove('token')
+    await vi.advanceTimersByTimeAsync(0)
+    answer(json(200, { token: 'token-A' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(env.store.token).toBeUndefined()
+  })
 })
 
 describe('selection', () => {
@@ -77,6 +96,23 @@ describe('selection', () => {
     port.push({ type: 'selection', spreadsheetId: sid, gid: 7, nameBox: 'A10' })
     expect(view().querySelector('a')).toBeNull()
     expect(view().querySelector('button')).toBeNull()
+  })
+
+  it('activating another tab of the window rebinds: a new port, the previous row gone at once', async () => {
+    const env = fakeChrome('jwt')
+    vi.stubGlobal('fetch', vi.fn(async () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' })))
+    await loadPanel(env)
+    const first = env.ports.at(-1)
+    first.push({ type: 'selection', spreadsheetId: '1goPwePEA3x0Q4goQXTzrdUb5o5vA6NnzkfzHdjAIC-g', gid: 7, nameBox: 'A9' })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(view().querySelector('a')).not.toBeNull()
+    env.activate({ windowId: 1, tabId: 8 })
+    expect(view().querySelector('a')).toBeNull()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(env.ports.length).toBe(2)
+    env.activate({ windowId: 2, tabId: 9 }) // another window's tab: not ours
+    await vi.advanceTimersByTimeAsync(0)
+    expect(env.ports.length).toBe(2)
   })
 
   it('moving within the row shown asks nothing again', async () => {
