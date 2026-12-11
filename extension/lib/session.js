@@ -6,9 +6,6 @@
 // read and a list confirmation carry generation and context only: a row change never voids them. A response obtained
 // with A's token is never shown to B.
 export const LOOKUPS_PER_MIN = 10
-/** A selected row's state is read from the inbox at most this often (owner 12-11), on top of the list's 4 reads a minute
- *  (both share the hotel's 30 inbox reads a minute): 2 panels × (4 + 3) + 2 inbox tabs × 8 = 30, design « À traiter » §2.4. */
-export const STATE_READS_PER_MIN = 3
 /** One shared minimum delay between two list reads, whatever asks for them (open, tab return, timer, buttons). */
 export const LIST_MIN_GAP_MS = 15000
 /** The list is read again this often while it is on screen. */
@@ -19,7 +16,6 @@ export function createSession({ now = Date.now } = {}) {
   let context = 0
   let selection = 0
   let stamps = []
-  let stateStamps = []
   /** At most `max` per sliding minute, on `list`'s stamps; returns the stamps kept and whether one more is allowed. */
   const take = (list, max) => {
     const t = now()
@@ -31,7 +27,7 @@ export function createSession({ now = Date.now } = {}) {
   let shownRow = null
   return {
     /** The token changed: forget everything shown, cached or in flight — the next account starts clean. */
-    reset() { generation += 1; selection += 1; stamps = []; stateStamps = []; shownRow = null },
+    reset() { generation += 1; selection += 1; stamps = []; shownRow = null },
     /** The tab, its page or the port changed: void what is in flight, but keep the account's lookup allowance
      *  (switching tabs must not refill it). No « not a register » memory: a register bound later is seen at the next
      *  read (plan « À traiter » §8 n° 4). */
@@ -53,12 +49,6 @@ export function createSession({ now = Date.now } = {}) {
     allowLookup() {
       const [kept, ok] = take(stamps, LOOKUPS_PER_MIN)
       stamps = kept
-      return ok
-    },
-    /** At most STATE_READS_PER_MIN reads of a selected row's state per sliding minute, apart from the lookups. */
-    allowStateRead() {
-      const [kept, ok] = take(stateStamps, STATE_READS_PER_MIN)
-      stateStamps = kept
       return ok
     },
   }

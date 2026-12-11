@@ -801,6 +801,7 @@ describe('the state of a row, read at its selection (owner 12-11: a handled requ
     const { port, s } = await open()
     await detail(port)
     expect(s.calls('locate')).toHaveLength(1)
+    expect(view().textContent).not.toContain('État non vérifié')
     button('Résoudre le fil…').click()
     await flush()
     expect(s.calls('locate')).toHaveLength(2)
@@ -863,11 +864,13 @@ describe('the state of a row, read at its selection (owner 12-11: a handled requ
     ['a 429', () => json(429, {})],
     ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['a 404', () => json(404, {})],
-  ])('%s on that read ⇒ the detail that reads at the click (« Ouvrir », « Résoudre le fil… »)', async (_l, locate) => {
+  ])('%s on that read ⇒ « État non vérifié. » with « Ouvrir » and « Résoudre le fil… », which reads at the click', async (_l, locate) => {
     const { port } = await open({ locate })
     await detail(port)
     expect(view().querySelector('a').textContent).toBe('Ouvrir')
     expect(button('Résoudre le fil…')).toBeDefined()
+    expect(view().textContent).toContain('État non vérifié.')
+    expect(view().querySelector('p[role=status]').className).toBe('muted')
   })
 
   it('a 401 on that read ⇒ signed out with « Session expirée »', async () => {
@@ -877,24 +880,21 @@ describe('the state of a row, read at its selection (owner 12-11: a handled requ
     expect(view().textContent).toContain('Session expirée')
   })
 
-  it('one locator: a selection while a click’s read is pending reads nothing and uses no allowance', async () => {
+  it('one locator: a selection while a click’s read is pending reads nothing and says « État non vérifié. »', async () => {
     let n9 = 0
     const { port, s } = await open({ ...rows, locate: (cid) => (cid === 'conv-9' ? (++n9 === 1 ? located(cid, item(9)) : new Promise(() => {})) : located(cid, item(Number(cid.split('-')[1]), handled))) })
-    await detail(port) // state read 1 of 3
+    await detail(port)
     button('Résoudre le fil…').click() // its read at the click never answers: the locator is held
     await flush()
     await detail(port, 'A10')
     expect(s.calls('locate').map(([u]) => new URL(String(u)).searchParams.get('conversation_id'))).toEqual(['conv-9', 'conv-9'])
     expect(view().querySelector('h2').textContent).toBe(T.request(10))
     expect(button('Résoudre le fil…')).toBeDefined() // the detail that reads at the click
+    expect(view().textContent).toContain('État non vérifié.')
     await vi.advanceTimersByTimeAsync(10000) // the held read is cut: the locator is free again
-    for (const r of [11, 12]) { // state reads 2 and 3: the busy selection used none
-      await detail(port, `A${r}`)
-      expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
-    }
-    await detail(port, 'A13')
-    expect(s.calls('locate')).toHaveLength(4)
-    expect(button('Résoudre le fil…')).toBeDefined()
+    await detail(port, 'A11')
+    expect(s.calls('locate')).toHaveLength(3)
+    expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
   })
 
   it('a state read in flight holds the one locator: a list’s final click meanwhile is told a check is under way, then goes through', async () => {
@@ -918,20 +918,24 @@ describe('the state of a row, read at its selection (owner 12-11: a handled requ
     await vi.advanceTimersByTimeAsync(10000)
     expect(view().querySelector('h2').textContent).toBe(T.request(9))
     expect(button('Résoudre le fil…')).toBeDefined()
+    expect(view().textContent).toContain('État non vérifié.')
   })
 
-  it('at most 3 state reads a minute: the 4th row shows the detail that reads at the click; a minute later, read again', async () => {
+  it('every recognised row is checked, 10 a minute (the lookup cap): past it the row says why, never an unchecked « Résoudre le fil… »', async () => {
     const { port, s } = await open({ ...rows, locate: (cid) => located(cid, item(Number(cid.split('-')[1]), handled)) })
-    for (const r of [9, 10, 11]) {
+    for (let r = 9; r <= 18; r++) {
       await detail(port, `A${r}`)
       expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
     }
-    await detail(port, 'A12')
-    expect(s.calls('locate')).toHaveLength(3)
-    expect(button('Résoudre le fil…')).toBeDefined()
+    expect(s.calls('locate')).toHaveLength(10)
+    await detail(port, 'A19')
+    expect(s.calls('lookup')).toHaveLength(10)
+    expect(s.calls('locate')).toHaveLength(10)
+    expect(view().textContent).toContain(T.tooMany)
+    expect(button('Résoudre le fil…')).toBeUndefined()
     await vi.advanceTimersByTimeAsync(60000)
-    await detail(port, 'A13')
-    expect(s.calls('locate')).toHaveLength(4)
+    await detail(port, 'A20')
+    expect(s.calls('locate')).toHaveLength(11)
     expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
   })
 })
@@ -955,6 +959,8 @@ describe('« Résoudre le fil… » from a detail: one read names the client and
     await opened((cid) => located(cid, item(9, { status: 'escalated', requestKey: null, unhandledCount: 0 })))
     expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
     expect(yes()).toBeNull()
+    expect(button('Résoudre le fil…')).toBeUndefined() // a handled request offers no resolve button (owner 12-11)
+    expect(view().querySelector('a').textContent).toBe('Ouvrir')
   })
 
   it('a thread of another agent ⇒ « Ligne sans demande Sens Ai », no confirmation', async () => {
@@ -967,6 +973,7 @@ describe('« Résoudre le fil… » from a detail: one read names the client and
     await opened((cid) => located(cid, item(9, { assignedToUserId: 'u-2' })))
     expect(view().textContent).toContain('pris en charge par un autre conseiller')
     expect(yes()).toBeNull()
+    expect(button('Résoudre le fil…')).toBeUndefined()
   })
 
   it('a 401 on that read ⇒ signed out with « Session expirée »', async () => {
@@ -995,6 +1002,7 @@ describe('« Résoudre le fil… » from a detail: one read names the client and
     button('Annuler').click()
     await flush()
     expect(view().querySelector('h2').textContent).toBe('Demande Sens Ai — ligne 9')
+    expect(view().textContent).not.toContain('État non vérifié') // checked at the click just before
   })
 })
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LOOKUPS_PER_MIN, STATE_READS_PER_MIN } from '../extension/lib/session.js'
+import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LOOKUPS_PER_MIN } from '../extension/lib/session.js'
 
 describe('session — no answer shown out of its generation or selection', () => {
   it('a newer selection makes an older ticket stale; a follow-up of the shown selection stays current', () => {
@@ -54,25 +54,7 @@ describe('session — no answer shown out of its generation or selection', () =>
     expect(s.allowLookup()).toBe(true)
   })
 
-  it('at most STATE_READS_PER_MIN row-state reads per sliding minute (owner 12-11), counted apart from the lookups', () => {
-    let now = 0
-    const s = createSession({ now: () => now })
-    expect(STATE_READS_PER_MIN).toBe(3) // 2 panels × (4 list + 3 state) + 2 inbox tabs × 8 = 30: design « À traiter » §2.4
-    for (let i = 0; i < STATE_READS_PER_MIN; i++) expect(s.allowStateRead()).toBe(true)
-    expect(s.allowStateRead()).toBe(false)
-    expect(s.allowLookup()).toBe(true)
-    now = 60001
-    expect(s.allowStateRead()).toBe(true)
-  })
 
-  it('a reset (token change) refills the row-state allowance; a tab change does not', () => {
-    const s = createSession({ now: () => 0 })
-    for (let i = 0; i < STATE_READS_PER_MIN; i++) s.allowStateRead()
-    s.invalidate()
-    expect(s.allowStateRead()).toBe(false)
-    s.reset()
-    expect(s.allowStateRead()).toBe(true)
-  })
 })
 
 describe('list tickets (plan §7 n° 4, §8 n° 1)', () => {

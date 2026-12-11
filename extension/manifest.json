@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sens Ai — registre",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Liste les clients à traiter de votre registre Google Sheets Sens Ai, et permet d’ouvrir ou de résoudre leur fil.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "storage"],

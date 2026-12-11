@@ -402,10 +402,11 @@ function rowMessage(text, cls = 'muted') {
 }
 
 /** A row's state is read at its selection (owner 12-11, the 0.1.2 « état d'emblée » back): a handled request, another
- *  agent's thread or another operator's offers no « Résoudre le fil… ». At most STATE_READS_PER_MIN reads a minute, one
- *  locator at a time: past that, or when the read fails, the detail is the one that reads the thread at the click. */
+ *  agent's thread or another operator's offers no « Résoudre le fil… ». One read per recognised row, so as many as the
+ *  lookups (LOOKUPS_PER_MIN), one locator at a time: when the locator is busy or the read fails, the detail says « État
+ *  non vérifié. » and reads at the click (design « À traiter » §2.4). */
 async function showDetail(ticket, req, tell) {
-  if (locatorBusy || !session.allowStateRead()) return renderDetail(ticket, req)
+  if (locatorBusy) return renderDetail(ticket, req, T.notChecked)
   const r = await readThread(req.conversationId)
   if (!session.isCurrent(ticket)) return
   if (r.kind === 'expired') return expire()
@@ -414,7 +415,7 @@ async function showDetail(ticket, req, tell) {
   if (decision === 'mismatch') return tell(T.noRequest)
   if (decision === 'nothing') return renderSettled(req, T.nothingToHandle)
   if (decision === 'not_yours') return renderSettled(req, T.notYours)
-  renderDetail(ticket, req)
+  renderDetail(ticket, req, decision === null ? T.notChecked : '')
 }
 
 /** A detail with nothing to resolve from here: « Ouvrir » and why. */
@@ -424,12 +425,13 @@ function renderSettled(req, text) {
   render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open), el('p', { class: 'muted', role: 'status', text }), backButton())
 }
 
-/** The detail that offers « Résoudre le fil… »: the thread is read again when it is clicked (plan §1 lot 5). */
-function renderDetail(ticket, req) {
+/** The detail that offers « Résoudre le fil… »: the thread is read again when it is clicked (plan §1 lot 5). `note` says
+ *  when the state could not be checked at the selection. */
+function renderDetail(ticket, req, note = '') {
   mode = 'detail'
   const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.open })
   const resolve = el('button', { type: 'button', class: 'primary', text: T.resolve })
-  const status = el('p', { role: 'status' })
+  const status = el('p', { class: 'muted', role: 'status', text: note })
   resolve.addEventListener('click', () => { void openDetailConfirm(ticket, req, resolve, status) })
   render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open, resolve), status, backButton())
 }
@@ -456,8 +458,9 @@ async function openDetailConfirm(ticket, req, button, status) {
   if (r.kind !== 'ok') return say(status, T.network, 'error')
   const decision = decideResolve(r.item, req)
   if (decision === 'mismatch') return say(status, T.noRequest, 'error') // a thread of another agent: not a request of this register
-  if (decision === 'nothing') return say(status, T.nothingToHandle, 'muted')
-  if (decision === 'not_yours') return say(status, T.notYours, 'error')
+  // nothing to resolve from here: the button goes, as at the selection (owner 12-11)
+  if (decision === 'nothing') return renderSettled(req, T.nothingToHandle)
+  if (decision === 'not_yours') return renderSettled(req, T.notYours)
   confirmResolve({ from: 'detail', ticket, req, shown: r.item, conversationId: req.conversationId })
 }
 

@@ -46,6 +46,7 @@ export const T = {
   request: (row) => `Demande Sens Ai — ligne ${row}`,
   resolve: 'Résoudre le fil…',
   nothingToHandle: 'Plus rien à traiter pour ce client.',
+  notChecked: 'État non vérifié.',
   notYours: 'Ce client est pris en charge par un autre conseiller.',
   busy: 'Une vérification est déjà en cours, réessayez dans un instant.',
   confirm: (name, mask) => `Résoudre le fil de ${name}${mask ? ` (${mask})` : ''} ? Tous les échanges de ce client seront clos.`,
