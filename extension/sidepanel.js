@@ -2,7 +2,8 @@
 // 2026-12-10-panneau-liste-a-traiter-plan.md v0.3 lot 5, §7 n° 4, §8). Three states:
 // - LIST, the home: « À traiter », the clients whose message was passed to the team and is not handled yet, read from
 //   Sens Ai (never from the sheet), with « Ouvrir » and « Résoudre »;
-// - DETAIL: a register row selected after the first one, « Demande Sens Ai — ligne N », « Ouvrir », « Résoudre le fil… »;
+// - DETAIL: a register row selected after the first one, « Demande Sens Ai — ligne N », « Ouvrir », and « Résoudre le fil… »
+//   unless its state, read at the selection, says there is nothing to resolve (owner 12-11);
 // - CONFIRM: « Résoudre » from the list or from a detail; at the final click the thread is read again and compared.
 // Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
@@ -219,7 +220,7 @@ async function handle(m, ticket) {
   if (!inList) message(T.looking)
   const r = await lookup(fetch, token, { spreadsheetId: m.spreadsheetId, gid: m.gid, row: sel.row })
   if (!session.isCurrent(ticket)) return
-  if (r.kind === 'ok') return renderDetail(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId })
+  if (r.kind === 'ok') return showDetail(ticket, { row: sel.row, key: rowKey(m, sel), botId: r.botId, conversationId: r.conversationId }, tell)
   if (r.kind === 'expired') return expire()
   if (r.kind === 'not_a_request') return tell(T.noRequest)
   session.forgetRow() // a failed lookup can be asked again by coming back to the row
@@ -400,7 +401,30 @@ function rowMessage(text, cls = 'muted') {
   render(el('p', { class: cls, text }), backButton())
 }
 
-/** The detail reads nothing at the selection (plan §1 lot 5): the thread is read when « Résoudre le fil… » is clicked. */
+/** A row's state is read at its selection (owner 12-11, the 0.1.2 « état d'emblée » back): a handled request, another
+ *  agent's thread or another operator's offers no « Résoudre le fil… ». At most STATE_READS_PER_MIN reads a minute, one
+ *  locator at a time: past that, or when the read fails, the detail is the one that reads the thread at the click. */
+async function showDetail(ticket, req, tell) {
+  if (locatorBusy || !session.allowStateRead()) return renderDetail(ticket, req)
+  const r = await readThread(req.conversationId)
+  if (!session.isCurrent(ticket)) return
+  if (r.kind === 'expired') return expire()
+  const decision = r.kind === 'ok' ? decideResolve(r.item, req) : null
+  // a thread of another agent: not a request of this register; from the list, the list stays (plan §7 n° 4)
+  if (decision === 'mismatch') return tell(T.noRequest)
+  if (decision === 'nothing') return renderSettled(req, T.nothingToHandle)
+  if (decision === 'not_yours') return renderSettled(req, T.notYours)
+  renderDetail(ticket, req)
+}
+
+/** A detail with nothing to resolve from here: « Ouvrir » and why. */
+function renderSettled(req, text) {
+  mode = 'detail'
+  const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.open })
+  render(el('h2', { text: T.request(req.row) }), el('div', { class: 'actions' }, open), el('p', { class: 'muted', role: 'status', text }), backButton())
+}
+
+/** The detail that offers « Résoudre le fil… »: the thread is read again when it is clicked (plan §1 lot 5). */
 function renderDetail(ticket, req) {
   mode = 'detail'
   const open = el('a', { class: 'button secondary', href: conversationUrl(req.conversationId), target: '_blank', rel: 'noopener noreferrer', text: T.open })

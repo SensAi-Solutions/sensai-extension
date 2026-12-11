@@ -23,7 +23,7 @@ registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
   <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
-  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">ea203e9c7ca06fb66071a48d263e4d7b13df37e763ac8d685b5ddacbd7a6790e (version 0.2.0)</span>.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">61956575a0db2c4fc5aa5d187229ae94fcc26cec1041bf104432757b21f6819f (version 0.2.1)</span>.</li>
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
@@ -57,8 +57,8 @@ déconnectez-vous en partant.</p>
 </ul>
 <h3>Une ligne du registre</h3>
 <ul>
-  <li>Cliquez sur une ligne du registre : le panneau affiche « Demande Sens Ai — ligne … », avec « Ouvrir », « Résoudre le fil… » et « ← Retour à la liste ». La ligne déjà sélectionnée quand le panneau s’ouvre laisse la liste affichée : cliquez sur une autre ligne.</li>
-  <li>Si la demande de ce client a déjà été traitée, « Résoudre le fil… » l’indique (« Plus rien à traiter pour ce client ») et ne propose pas de résoudre.</li>
+  <li>Cliquez sur une ligne du registre : le panneau affiche « Demande Sens Ai — ligne … », avec « Ouvrir » et « ← Retour à la liste », et « Résoudre le fil… » si la demande de ce client reste à traiter. La ligne déjà sélectionnée quand le panneau s’ouvre laisse la liste affichée : cliquez sur une autre ligne.</li>
+  <li>Si la demande de ce client a déjà été traitée, le panneau l’indique dès la sélection (« Plus rien à traiter pour ce client ») et ne propose pas de résoudre. Si vous parcourez plus de trois lignes en une minute, il peut proposer « Résoudre le fil… » sans avoir vérifié : il vérifie alors au clic.</li>
   <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
 </ul>
 <h3>Bon usage</h3>

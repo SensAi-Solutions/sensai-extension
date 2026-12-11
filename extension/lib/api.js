@@ -113,8 +113,8 @@ export const toHandle = (f, token, botId, page) => guard(async () => {
   return { kind: 'ok', items, hasNext: data.has_next === true }
 })
 
-/** The thread of a conversation (the inbox's own locator, scope re-checked server-side): read when a detail's confirmation
- *  opens and at every final « Résoudre » click. */
+/** The thread of a conversation (the inbox's own locator, scope re-checked server-side): read at a row's selection (its
+ *  state), when a detail's confirmation opens and at every final « Résoudre » click. */
 export const threadOf = (f, token, conversationId) => guard(async () => {
   if (!isId(conversationId)) return { kind: 'gone' }
   const { status, data } = await call(f, `/api/inbox?conversation_id=${encodeURIComponent(conversationId)}`, { token })

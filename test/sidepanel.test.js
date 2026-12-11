@@ -689,7 +689,7 @@ describe('tickets: a row change never voids the list; a register, tab or token c
 // --- the detail of a row -------------------------------------------------------------------------------------------------
 
 describe('the detail of a row', () => {
-  it('a request row ⇒ « Demande Sens Ai — ligne N », « Ouvrir », « Résoudre le fil… », « ← Retour à la liste »; no inbox read at the selection', async () => {
+  it('a request row still to handle ⇒ « Demande Sens Ai — ligne N », « Ouvrir », « Résoudre le fil… », « ← Retour à la liste »; its state read once at the selection', async () => {
     const { port, s } = await open()
     await detail(port)
     expect(view().querySelector('h2').textContent).toBe('Demande Sens Ai — ligne 9')
@@ -697,7 +697,7 @@ describe('the detail of a row', () => {
     expect(view().querySelector('a').getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
     expect(button('Résoudre le fil…')).toBeDefined()
     expect(button('← Retour à la liste')).toBeDefined()
-    expect(s.calls('locate')).toHaveLength(0)
+    expect(s.calls('locate').map(([u]) => String(u))).toEqual(['https://api.sens-ai.work/api/inbox?conversation_id=conv-9'])
     expect(JSON.parse(s.calls('lookup')[0][1].body)).toEqual({ spreadsheetId: SID, gid: 7, row: 9 })
   })
 
@@ -751,12 +751,13 @@ describe('the detail of a row', () => {
     await detail(port, 'A10')
     stale.click()
     await flush()
-    expect(s.calls('locate')).toHaveLength(0)
+    expect(s.calls('locate')).toHaveLength(1) // the selection's read only
   })
 
   it('« ← Retour à la liste » while the detail’s thread is read: the late answer never opens a confirmation over the list', async () => {
     let answer
-    const { port } = await open({ locate: (cid) => new Promise((r) => { answer = () => r(located(cid, item(9))) }) })
+    let n = 0
+    const { port } = await open({ locate: (cid) => (++n === 1 ? located(cid, item(9)) : new Promise((r) => { answer = () => r(located(cid, item(9))) })) })
     await detail(port)
     button('Résoudre le fil…').click()
     await flush()
@@ -780,9 +781,165 @@ describe('the detail of a row', () => {
   })
 })
 
+describe('the state of a row, read at its selection (owner 12-11: a handled request never offers « Résoudre »)', () => {
+  const handled = { status: 'resolved', requestKey: null, unhandledCount: 0 }
+  const rows = { lookup: (b) => json(200, { state: 'ok', botId: 'bot-1', conversationId: `conv-${b.row}` }) }
+
+  it('a handled request ⇒ « Ouvrir » and « Plus rien à traiter pour ce client. », no « Résoudre le fil… »', async () => {
+    const { port, s } = await open({ locate: (cid) => located(cid, item(9, handled)) })
+    await detail(port)
+    expect(view().querySelector('h2').textContent).toBe(T.request(9))
+    expect(view().querySelector('a').textContent).toBe('Ouvrir')
+    expect(view().querySelector('a').getAttribute('href')).toBe('https://app.sens-ai.biz/inbox?c=conv-9')
+    expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+    expect(button('Résoudre le fil…')).toBeUndefined()
+    expect(button('← Retour à la liste')).toBeDefined()
+    expect(s.calls('locate')).toHaveLength(1)
+  })
+
+  it('a request still to handle ⇒ « Résoudre le fil… », which reads the thread again at the click', async () => {
+    const { port, s } = await open()
+    await detail(port)
+    expect(s.calls('locate')).toHaveLength(1)
+    button('Résoudre le fil…').click()
+    await flush()
+    expect(s.calls('locate')).toHaveLength(2)
+    expect(view().textContent).toContain('Résoudre le fil de Client 9 (…09) ?')
+  })
+
+  it('a thread of another agent, selected from the list ⇒ « Ligne sans demande Sens Ai » under the list, which stays (plan §7 n° 4)', async () => {
+    const { port } = await open({ locate: (cid) => located(cid, item(9, { botId: 'bot-2' })) })
+    await detail(port)
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    expect(button('Résoudre le fil…')).toBeUndefined()
+  })
+
+  it('a thread of another agent, selected from a detail ⇒ « Ligne sans demande Sens Ai », no action', async () => {
+    const { port } = await open({ ...rows, locate: (cid) => located(cid, cid === 'conv-10' ? item(10, { botId: 'bot-2' }) : item(9)) })
+    await detail(port)
+    await detail(port, 'A10')
+    expect(view().textContent).toContain('Ligne sans demande Sens')
+    expect(view().querySelector('a')).toBeNull()
+    expect(button('Résoudre le fil…')).toBeUndefined()
+    expect(button('← Retour à la liste')).toBeDefined()
+  })
+
+  it('a thread taken by another operator, for an account that cannot reassign ⇒ « Ouvrir » and why, no « Résoudre le fil… »', async () => {
+    const { port } = await open({ locate: (cid) => located(cid, item(9, { assignedToUserId: 'u-2' })) })
+    await detail(port)
+    expect(view().querySelector('a').textContent).toBe('Ouvrir')
+    expect(view().textContent).toContain('pris en charge par un autre conseiller')
+    expect(button('Résoudre le fil…')).toBeUndefined()
+  })
+
+  it('no action is shown before the read answers: « Résoudre le fil… » never appears then vanishes', async () => {
+    let answer
+    const { port } = await open({ ...rows, locate: (cid) => (cid === 'conv-10' ? new Promise((r) => { answer = () => r(located(cid, item(10, handled))) }) : located(cid, item(9))) })
+    await detail(port)
+    expect(button('Résoudre le fil…')).toBeDefined()
+    await detail(port, 'A10')
+    expect(button('Résoudre le fil…')).toBeUndefined()
+    expect(view().querySelector('a')).toBeNull()
+    answer()
+    await flush()
+    expect(view().querySelector('h2').textContent).toBe(T.request(10))
+    expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+    expect(button('Résoudre le fil…')).toBeUndefined()
+  })
+
+  it('another row selected while the state is read ⇒ the late answer is never shown', async () => {
+    let answer
+    const { port } = await open({ ...rows, locate: (cid) => (cid === 'conv-9' ? new Promise((r) => { answer = () => r(located(cid, item(9, handled))) }) : located(cid, item(10))) })
+    await detail(port)
+    await detail(port, 'A10')
+    answer()
+    await flush()
+    expect(view().querySelector('h2').textContent).toBe(T.request(10))
+    expect(view().textContent).not.toContain('Plus rien à traiter')
+  })
+
+  it.each([
+    ['a 429', () => json(429, {})],
+    ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a 404', () => json(404, {})],
+  ])('%s on that read ⇒ the detail that reads at the click (« Ouvrir », « Résoudre le fil… »)', async (_l, locate) => {
+    const { port } = await open({ locate })
+    await detail(port)
+    expect(view().querySelector('a').textContent).toBe('Ouvrir')
+    expect(button('Résoudre le fil…')).toBeDefined()
+  })
+
+  it('a 401 on that read ⇒ signed out with « Session expirée »', async () => {
+    const { port } = await open({ locate: () => json(401, {}) })
+    await detail(port)
+    expect(view().querySelector('input[type=password]')).not.toBeNull()
+    expect(view().textContent).toContain('Session expirée')
+  })
+
+  it('one locator: a selection while a click’s read is pending reads nothing and uses no allowance', async () => {
+    let n9 = 0
+    const { port, s } = await open({ ...rows, locate: (cid) => (cid === 'conv-9' ? (++n9 === 1 ? located(cid, item(9)) : new Promise(() => {})) : located(cid, item(Number(cid.split('-')[1]), handled))) })
+    await detail(port) // state read 1 of 3
+    button('Résoudre le fil…').click() // its read at the click never answers: the locator is held
+    await flush()
+    await detail(port, 'A10')
+    expect(s.calls('locate').map(([u]) => new URL(String(u)).searchParams.get('conversation_id'))).toEqual(['conv-9', 'conv-9'])
+    expect(view().querySelector('h2').textContent).toBe(T.request(10))
+    expect(button('Résoudre le fil…')).toBeDefined() // the detail that reads at the click
+    await vi.advanceTimersByTimeAsync(10000) // the held read is cut: the locator is free again
+    for (const r of [11, 12]) { // state reads 2 and 3: the busy selection used none
+      await detail(port, `A${r}`)
+      expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+    }
+    await detail(port, 'A13')
+    expect(s.calls('locate')).toHaveLength(4)
+    expect(button('Résoudre le fil…')).toBeDefined()
+  })
+
+  it('a state read in flight holds the one locator: a list’s final click meanwhile is told a check is under way, then goes through', async () => {
+    const { port, s } = await open({ locate: (cid) => (cid === 'conv-9' ? new Promise(() => {}) : located(cid, item(1))) })
+    port.push(sel('A9')) // from the list: the list stays while the row is looked up and its state read
+    await vi.advanceTimersByTimeAsync(600)
+    await listConfirmYes(1)
+    expect(s.calls('locate').map(([u]) => new URL(String(u)).searchParams.get('conversation_id'))).toEqual(['conv-9'])
+    expect(view().textContent).toContain('Une vérification est déjà en cours')
+    expect(s.calls('resolve')).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(10000)
+    yes().click()
+    await flush()
+    expect(s.calls('resolve')).toHaveLength(1)
+  })
+
+  it('a state read that never answers is cut at 10 s ⇒ the detail that reads at the click', async () => {
+    const { port } = await open({ locate: () => new Promise(() => {}) })
+    await detail(port)
+    expect(button('Résoudre le fil…')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(view().querySelector('h2').textContent).toBe(T.request(9))
+    expect(button('Résoudre le fil…')).toBeDefined()
+  })
+
+  it('at most 3 state reads a minute: the 4th row shows the detail that reads at the click; a minute later, read again', async () => {
+    const { port, s } = await open({ ...rows, locate: (cid) => located(cid, item(Number(cid.split('-')[1]), handled)) })
+    for (const r of [9, 10, 11]) {
+      await detail(port, `A${r}`)
+      expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+    }
+    await detail(port, 'A12')
+    expect(s.calls('locate')).toHaveLength(3)
+    expect(button('Résoudre le fil…')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(60000)
+    await detail(port, 'A13')
+    expect(s.calls('locate')).toHaveLength(4)
+    expect(view().textContent).toContain('Plus rien à traiter pour ce client.')
+  })
+})
+
 describe('« Résoudre le fil… » from a detail: one read names the client and decides on the unhandled requests', () => {
   async function opened(locate) {
-    const r = await open({ locate })
+    let n = 0
+    const r = await open({ locate: (cid, init) => (++n === 1 ? located(cid, item(9)) : locate(cid, init)) })
     await detail(r.port)
     button('Résoudre le fil…').click()
     await flush()
@@ -988,20 +1145,21 @@ describe('the final click from the list: one read again, six comparisons, at mos
 
 describe('one locator in flight, bounded at 10 s (plan §8 n° 3)', () => {
   it('a final click while a detail’s read is pending is refused, then allowed once that read is cut at 10 s', async () => {
-    const { port, s } = await open({ locate: (cid) => (cid === 'conv-9' ? new Promise(() => {}) : located(cid, item(1))) })
+    let n9 = 0
+    const { port, s } = await open({ locate: (cid) => (cid === 'conv-9' ? (++n9 === 1 ? located(cid, item(9)) : new Promise(() => {})) : located(cid, item(1))) })
     await detail(port)
-    button('Résoudre le fil…').click() // the detail's read never answers
+    button('Résoudre le fil…').click() // the detail's read at the click never answers
     await flush()
     button('← Retour à la liste').click()
     await flush()
     await listConfirmYes(1)
-    expect(s.calls('locate')).toHaveLength(1)
+    expect(s.calls('locate')).toHaveLength(2)
     expect(view().textContent).toContain('Une vérification est déjà en cours')
     expect(yes().disabled).toBe(false)
     await vi.advanceTimersByTimeAsync(10000)
     yes().click()
     await flush()
-    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('locate')).toHaveLength(3)
     expect(s.calls('resolve')).toHaveLength(1)
   })
 
@@ -1047,22 +1205,22 @@ describe('the final click from a detail: the sheet’s selection, then the same 
   it('the same row still selected (another cell of it) ⇒ read again, then resolved, and only after the sheet answered', async () => {
     const { s, port, check } = await confirmShownThenYes()
     expect(check).toBeDefined()
-    expect(s.calls('locate')).toHaveLength(1)
+    expect(s.calls('locate')).toHaveLength(2)
     expect(s.calls('resolve')).toHaveLength(0)
     port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'D9' })
     await flush()
-    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('locate')).toHaveLength(3)
     expect(s.calls('resolve').map(([u]) => new URL(String(u)).pathname)).toEqual(['/api/bots/bot-1/contact-threads/thr-9/resolve'])
     expect(view().textContent).toContain('Fil résolu.')
     expect(button('← Retour à la liste')).toBeDefined()
   })
 
   it.each(CHANGES)('%s since the confirmation opened ⇒ « Ce client a écrit… », no POST, back to the list', async (_l, o) => {
-    const reads = [item(9), item(9, o)]
+    const reads = [item(9), item(9), item(9, o)]
     const { s, port, check } = await confirmShownThenYes({ locate: (cid) => located(cid, reads.shift()) })
     port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
     await flush()
-    expect(s.calls('locate')).toHaveLength(2)
+    expect(s.calls('locate')).toHaveLength(3)
     expect(s.calls('resolve')).toHaveLength(0)
     expect(view().textContent).toContain('Ce client a écrit, ou a été pris en charge, depuis')
     expect(names()).toEqual(['Client 1', 'Client 2'])
@@ -1088,7 +1246,7 @@ describe('the final click from a detail: the sheet’s selection, then the same 
     port.push(sel('A10'))
     port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' }) // back on row 9 meanwhile
     await flush()
-    expect(s.calls('locate')).toHaveLength(1) // not even read again
+    expect(s.calls('locate')).toHaveLength(2) // the selection's and the confirmation's reads: not even read again
     expect(s.calls('resolve')).toHaveLength(0)
   })
 
