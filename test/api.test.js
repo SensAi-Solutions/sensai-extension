@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, API, TIMEOUT_MS } from '../extension/lib/api.js'
+import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback, API, TIMEOUT_MS } from '../extension/lib/api.js'
 
 // Sens Ai's API is simulated here (the panel is a client); every request is recorded.
 function server(...answers) {
@@ -109,7 +109,7 @@ describe('toHandle — one page of the « À traiter » list (contract B)', () =
     expect(r.items).toEqual([{ threadId: 't-1', botId: 'bot-1', status: 'resolved', displayName: 'Mme Durand', strongIdentifier: '+33612345634',
       assignedToUserId: null, isMine: false, canReassign: true, threadLastMsgAt: 1765400000, messagesCount: 4, requestKey: 'conv-1/2',
       unhandledCount: 1, channelsUsed: ['whatsapp'], assignedToName: null, lastUserMessageExcerpt: 'merci', requestAt: 1765399000,
-      requestSummary: 'Souhaite réserver', lastUserAt: 1765400000 }])
+      requestSummary: 'Souhaite réserver', lastUserAt: 1765400000, callbackNumber: false }])
   })
 
   it('refuses an answer without the to_handle echo: an older runtime ignores the mode and answers the whole inbox (H1)', async () => {
@@ -215,4 +215,86 @@ it('conversationUrl encodes the id', () => {
 
 it('conversationOfKey: the conversation of a request key `<conversation>/<episode>`', () => {
   expect(conversationOfKey('conv-1/2')).toBe('conv-1')
+})
+
+// --- callbacks L3d (plan 2026-12-11 §5) ---------------------------------------------------------------------------------
+
+describe('me / setCallbackName', () => {
+  it('reads the callback name and the first name from /api/me', async () => {
+    const s = server([200, { user: { firstName: 'Anne', callbackName: null }, organization: { organization_name: 'Hôtel' } }])
+    expect(await me(s.f, 'jwt')).toEqual({ kind: 'ok', firstName: 'Anne', callbackName: null })
+    expect(s.calls[0].url).toBe(`${API}/api/me`)
+    expect(await me(server([200, { user: { firstName: 7, callbackName: '' } }]).f, 'jwt')).toEqual({ kind: 'ok', firstName: null, callbackName: '' })
+    expect(await me(server([401, {}]).f, 'jwt')).toEqual({ kind: 'expired' })
+    expect(await me(server([200, {}]).f, 'jwt')).toEqual({ kind: 'error' })
+  })
+  it('PUT /api/me {callbackName}; a 400 brings its sentence back', async () => {
+    const s = server([200, { ok: true }])
+    expect(await setCallbackName(s.f, 'jwt', 'Marie')).toEqual({ kind: 'ok' })
+    expect(s.calls[0].init.method).toBe('PUT')
+    expect(JSON.parse(s.calls[0].init.body)).toEqual({ callbackName: 'Marie' })
+    expect(await setCallbackName(server([400, { error: 'Nom pour les rappels invalide (30 lettres au plus)' }]).f, 'jwt', '1'))
+      .toEqual({ kind: 'invalid', message: 'Nom pour les rappels invalide (30 lettres au plus)' })
+    expect(await setCallbackName(server([401, {}]).f, 'jwt', 'x')).toEqual({ kind: 'expired' })
+    expect(await setCallbackName(server([503, {}]).f, 'jwt', 'x')).toEqual({ kind: 'error' })
+  })
+})
+
+describe('callbacks', () => {
+  const att = (o = {}) => ({ attemptId: 'att-1', threadId: 'thr-1', requestKey: 'conv-1/1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, ...o })
+  it('GET /api/callbacks?botId= — the closed shape', async () => {
+    const s = server([200, { available: true, attempts: [att(), att({ attemptId: 'att-2', state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, threadId: null })] }])
+    expect(await callbacks(s.f, 'jwt', 'bot-1')).toEqual({ kind: 'ok', available: true, reason: null, attempts: [
+      { attemptId: 'att-1', threadId: 'thr-1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null },
+      { attemptId: 'att-2', threadId: null, state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, closeReason: null },
+    ] })
+    expect(s.calls[0].url).toBe(`${API}/api/callbacks?botId=bot-1`)
+  })
+  it('available false carries its reason; an unknown reason is « other »', async () => {
+    expect(await callbacks(server([200, { available: false, reason: 'switch_off', attempts: [] }]).f, 'jwt', 'bot-1'))
+      .toEqual({ kind: 'ok', available: false, reason: 'switch_off', attempts: [] })
+    expect((await callbacks(server([200, { available: false, reason: 'weird', attempts: [] }]).f, 'jwt', 'bot-1')).reason).toBe('other')
+  })
+  it('a malformed attempt refuses the whole answer; statuses map to closed kinds', async () => {
+    expect(await callbacks(server([200, { available: true, attempts: [att({ state: 'odd' })] }]).f, 'jwt', 'bot-1')).toEqual({ kind: 'error' })
+    expect(await callbacks(server([200, { available: true, attempts: [att({ attemptId: '../x' })] }]).f, 'jwt', 'bot-1')).toEqual({ kind: 'error' })
+    expect(await callbacks(server([200, { available: true }]).f, 'jwt', 'bot-1')).toEqual({ kind: 'error' })
+    expect(await callbacks(server([401, {}]).f, 'jwt', 'bot-1')).toEqual({ kind: 'expired' })
+    expect(await callbacks(server([403, {}]).f, 'jwt', 'bot-1')).toEqual({ kind: 'forbidden' })
+    expect(await callbacks(server([429, {}]).f, 'jwt', 'bot-1')).toEqual({ kind: 'rate' })
+    expect(await callbacks(server().f, 'jwt', '../bot')).toEqual({ kind: 'error' })
+  })
+  it('POST /api/callbacks {botId, requestKey}: 201 ⇒ ok; a refusal keeps the server sentence; 503 is unknown', async () => {
+    const s = server([201, { attemptId: 'att-9' }])
+    expect(await enqueueCallback(s.f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'ok', attemptId: 'att-9' })
+    expect(s.calls[0].init.method).toBe('POST')
+    expect(JSON.parse(s.calls[0].init.body)).toEqual({ botId: 'bot-1', requestKey: 'conv-1/2' })
+    for (const st of [400, 402, 403, 404, 409, 422]) {
+      expect(await enqueueCallback(server([st, { error: 'Ce rappel est déjà en file d’attente', code: 'already_queued' }]).f, 'jwt', 'bot-1', 'conv-1/2'))
+        .toEqual({ kind: 'refused', message: 'Ce rappel est déjà en file d’attente' })
+    }
+    expect(await enqueueCallback(server([422, { error: 'x'.repeat(201) }]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'refused', message: null })
+    expect(await enqueueCallback(server([401, {}]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'expired' })
+    expect(await enqueueCallback(server([429, {}]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'rate' })
+    expect(await enqueueCallback(server([503, {}]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'error' })
+    expect(await enqueueCallback(server(['throw']).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'network' })
+    expect(await enqueueCallback(server().f, 'jwt', 'bot-1', 'not-a-key')).toEqual({ kind: 'error' })
+  })
+  it('DELETE /api/callbacks/:id: 204 ok, 404 gone', async () => {
+    const calls = []
+    const f = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 204 }) }
+    expect(await cancelCallback(f, 'jwt', 'att-1')).toEqual({ kind: 'ok' })
+    expect(calls[0].url).toBe(`${API}/api/callbacks/att-1`)
+    expect(calls[0].init.method).toBe('DELETE')
+    expect(await cancelCallback(server([404, {}]).f, 'jwt', 'att-1')).toEqual({ kind: 'gone' })
+    expect(await cancelCallback(server([401, {}]).f, 'jwt', 'att-1')).toEqual({ kind: 'expired' })
+    expect(await cancelCallback(server([503, {}]).f, 'jwt', 'att-1')).toEqual({ kind: 'error' })
+    expect(await cancelCallback(server().f, 'jwt', 'a/b')).toEqual({ kind: 'error' })
+  })
+  it('toHandle keeps the callbackNumber flag (true only)', async () => {
+    const it1 = { threadId: 't1', botId: 'b1', requestKey: 'c1/1', unhandledCount: 1, callbackNumber: true }
+    const it2 = { ...it1, threadId: 't2', callbackNumber: 'yes' }
+    const r = await toHandle(server([200, { to_handle: true, data: [it1, it2] }]).f, 'jwt', 'b1', 1)
+    expect(r.items.map((i) => i.callbackNumber)).toEqual([true, false])
+  })
 })

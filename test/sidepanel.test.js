@@ -86,8 +86,11 @@ const item = (n, o = {}) => ({
 const page = (items, o = {}) => ({ to_handle: true, data: items, page: 1, page_size: 50, has_next: false, ...o })
 const located = (cid, it) => json(200, { conversation_id: cid, data: [it] })
 
-function kindOf(url) {
+function kindOf(url, init) {
   const u = new URL(String(url))
+  if (u.pathname === '/api/me') return init?.method === 'PUT' ? 'meWrite' : 'me'
+  if (u.pathname === '/api/callbacks') return init?.method === 'POST' ? 'cbAdd' : 'cbList'
+  if (u.pathname.startsWith('/api/callbacks/')) return 'cbDel'
   if (u.pathname === '/api/registre/register') return 'register'
   if (/^\/api\/bots\/[^/]+\/inbox$/.test(u.pathname)) return 'list'
   if (u.pathname === '/api/inbox') return 'locate'
@@ -104,12 +107,19 @@ function serve(h = {}) {
     locate: (cid) => located(cid, item(Number(cid.split('-')[1]))),
     lookup: () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-9' }),
     resolve: () => json(200, { ok: true }),
+    // callbacks L3d: unanswered by default (the earlier tests see no callback controls)
+    me: () => json(500, {}), meWrite: () => json(500, {}), cbList: () => json(500, {}), cbAdd: () => json(500, {}), cbDel: () => json(500, {}),
     ...h,
   }
   const f = vi.fn(async (url, init) => {
     const u = new URL(String(url))
     const body = init?.body ? JSON.parse(init.body) : undefined
-    switch (kindOf(url)) {
+    switch (kindOf(url, init)) {
+      case 'me': return r.me(init)
+      case 'meWrite': return r.meWrite(body, init)
+      case 'cbList': return r.cbList(u.searchParams.get('botId'), init)
+      case 'cbAdd': return r.cbAdd(body, init)
+      case 'cbDel': return r.cbDel(u.pathname.split('/')[3], init)
       case 'register': return r.register(body, init)
       case 'list': return r.list(Number(u.searchParams.get('page')), u.pathname.split('/')[3], init)
       case 'locate': return r.locate(u.searchParams.get('conversation_id'), init)
@@ -118,7 +128,7 @@ function serve(h = {}) {
       default: return json(500, {})
     }
   })
-  return { f, calls: (k) => f.mock.calls.filter(([u]) => kindOf(u) === k) }
+  return { f, calls: (k) => f.mock.calls.filter(([u, init]) => kindOf(u, init) === k) }
 }
 
 /** The panel opened on a register tab: the content script's first selection reaches the panel. */
@@ -1291,5 +1301,153 @@ describe('the final click from a detail: the sheet’s selection, then the same 
     port.push({ type: 'checked', id: check.id, spreadsheetId: SID, gid: 7, nameBox: 'A9' })
     await flush()
     expect(s.calls('resolve')).toHaveLength(0)
+  })
+})
+
+
+// --- callbacks L3d (plan 2026-12-11 §5) --------------------------------------------------------------------------------
+
+describe('callbacks L3d', () => {
+  const ME = (o = {}) => () => json(200, { user: { firstName: 'Anne', callbackName: null, ...o } })
+  const att = (o = {}) => ({ attemptId: 'att-1', threadId: 'thr-1', requestKey: 'conv-1/1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, ...o })
+  const CB = (attempts = [], o = {}) => () => json(200, { available: true, attempts, ...o })
+  const LIST = () => json(200, page([item(1, { callbackNumber: true }), item(2)]))
+  const li = (n) => items().find((x) => x.querySelector('.name').textContent === `Client ${n}`)
+  const text = () => view().textContent
+
+  it('available: « Rappeler » on a request with a number, « pas de numéro » otherwise, the name the call says', async () => {
+    const { s } = await open({ me: ME(), cbList: CB(), list: LIST })
+    expect(button('Rappeler', li(1))).toBeTruthy()
+    expect(button('Rappeler', li(2))).toBeUndefined()
+    expect(li(2).textContent).toContain('pas de numéro')
+    expect(text()).toContain('Rappels au nom de : Anne')
+    expect(s.calls('cbList')[0][0]).toContain('botId=bot-1')
+  })
+
+  it('not available: no button, and the reason once at the head', async () => {
+    const { s } = await open({ me: ME(), cbList: CB([], { available: false, reason: 'switch_off' }), list: LIST })
+    expect(s.calls('me')).toHaveLength(0) // the name is read only once callbacks are on
+    expect(button('Rappeler')).toBeUndefined()
+    expect(text().split('Les rappels ne sont pas activés pour cet agent.').length - 1).toBe(1)
+    expect(text()).not.toContain('Rappels au nom de')
+  })
+
+  it('« Rappeler » queues the request: POST {botId, requestKey}, « En file » with « Retirer », her queue counted', async () => {
+    const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    button('Rappeler', li(1)).click()
+    await flush()
+    expect(s.calls('cbAdd').map(([, init]) => JSON.parse(init.body))).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1' }])
+    expect(li(1).textContent).toContain('En file')
+    expect(button('Retirer', li(1))).toBeTruthy()
+    expect(button('Rappeler', li(1))).toBeUndefined()
+    expect(text()).toContain('Rappel ajouté à votre file.')
+    expect(text()).toContain('Ma file : 1 en attente, 0 en cours')
+  })
+
+  it('a refusal shows the server sentence and queues nothing', async () => {
+    await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(422, { error: 'Ce numéro a atteint sa limite de rappels pour aujourd’hui', code: 'client_cap' }) })
+    button('Rappeler', li(1)).click()
+    await flush()
+    expect(text()).toContain('Ce numéro a atteint sa limite de rappels pour aujourd’hui')
+    expect(li(1).textContent).not.toContain('En file')
+    expect(button('Rappeler', li(1))).toBeTruthy()
+  })
+
+  it('an unknown outcome (503) says so and asks the list again — never a second POST by itself', async () => {
+    const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(503, {}) })
+    button('Rappeler', li(1)).click()
+    await flush()
+    expect(text()).toContain('L’ajout du rappel n’a pas pu être confirmé')
+    await vi.advanceTimersByTimeAsync(16000)
+    expect(s.calls('cbList').length).toBe(2)
+    expect(s.calls('cbAdd').length).toBe(1)
+  })
+
+  it('« Retirer » only on her own queued callback; another receptionist’s is « En file »; a call in progress has no button', async () => {
+    const attempts = [att(), att({ attemptId: 'att-2', threadId: 'thr-2', mine: false }), att({ attemptId: 'att-3', threadId: 'thr-3', state: 'in_call' })]
+    await open({ me: ME(), cbList: CB(attempts), list: () => json(200, page([item(1, { callbackNumber: true }), item(2, { callbackNumber: true }), item(3, { callbackNumber: true })])) })
+    expect(button('Retirer', li(1))).toBeTruthy()
+    expect(li(2).textContent).toContain('En file')
+    expect(button('Retirer', li(2))).toBeUndefined()
+    expect(li(3).textContent).toContain('Appel en cours')
+    expect(button('Rappeler', li(3))).toBeUndefined()
+    expect(button('Retirer', li(3))).toBeUndefined()
+    expect(text()).toContain('Ma file : 1 en attente, 1 en cours')
+  })
+
+  it('« Retirer » withdraws it (DELETE) and « Rappeler » is back; a 404 says the call may have left', async () => {
+    const { s } = await open({ me: ME(), cbList: CB([att()]), list: LIST, cbDel: () => new Response(null, { status: 204 }) })
+    button('Retirer', li(1)).click()
+    await flush()
+    expect(s.calls('cbDel')[0][0]).toContain('/api/callbacks/att-1')
+    expect(text()).toContain('Rappel retiré de votre file.')
+    expect(button('Rappeler', li(1))).toBeTruthy()
+    const second = await open({ me: ME(), cbList: CB([att()]), list: LIST, cbDel: () => json(404, {}) })
+    button('Retirer', li(1)).click()
+    await flush()
+    expect(view().textContent).toContain('Ce rappel n’est plus en file')
+    expect(second.s.calls('cbDel').length).toBe(1)
+  })
+
+  it('a closed callback shows its outcome and time, and « Rappeler » again', async () => {
+    const endedAt = Math.floor(Date.now() / 1000) - 60
+    await open({ me: ME(), cbList: CB([att({ state: 'closed', outcome: 'reached', endedAt })]), list: LIST })
+    expect(li(1).textContent).toMatch(/Rappelé à \d\d:\d\d : Joint/)
+    expect(button('Rappeler', li(1))).toBeTruthy()
+  })
+
+  it('a list read begun before « Rappeler » does not bring the button back', async () => {
+    let release
+    let n = 0
+    const { s } = await open({
+      me: ME(), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }),
+      cbList: () => (++n === 1 ? json(200, { available: true, attempts: [] }) : new Promise((r) => { release = () => r(json(200, { available: true, attempts: [] })) })),
+    })
+    await vi.advanceTimersByTimeAsync(60000) // the scheduled read starts and waits on its callbacks part
+    expect(s.calls('cbList').length).toBe(2)
+    button('Rappeler', li(1)).click()
+    await flush()
+    release()
+    await flush()
+    expect(li(1).textContent).toContain('En file')
+  })
+
+  it('the name: « modifier », an empty name ⇒ the establishment (PUT callbackName ""), an invalid one never leaves the panel', async () => {
+    const { s } = await open({ me: ME(), cbList: CB(), list: LIST, meWrite: () => json(200, { ok: true }) })
+    button('modifier').click()
+    await flush()
+    const input = view().querySelector('form input')
+    input.value = 'M4rie'
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(text()).toContain('Nom invalide')
+    expect(s.calls('meWrite').length).toBe(0)
+    input.value = '  '
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(s.calls('meWrite').map(([, init]) => JSON.parse(init.body))).toEqual([{ callbackName: '' }])
+    expect(text()).toContain('Rappels au nom de l’établissement')
+    expect(view().querySelector('form')).toBeNull()
+  })
+
+  it('a server refusal of the name shows its sentence; a stored empty name reads « l’établissement »', async () => {
+    await open({ me: ME(), cbList: CB(), list: LIST, meWrite: () => json(400, { error: 'Nom pour les rappels invalide (30 lettres au plus)' }) })
+    button('modifier').click()
+    await flush()
+    view().querySelector('form input').value = 'Marie'
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(text()).toContain('Nom pour les rappels invalide (30 lettres au plus)')
+    await open({ me: ME({ callbackName: '' }), cbList: CB(), list: LIST })
+    expect(view().textContent).toContain('Rappels au nom de l’établissement')
+  })
+
+  it('a background read while the name is edited keeps the form and what is typed', async () => {
+    await open({ me: ME(), cbList: CB(), list: LIST })
+    button('modifier').click()
+    await flush()
+    view().querySelector('form input').value = 'Mar'
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(view().querySelector('form input').value).toBe('Mar')
   })
 })

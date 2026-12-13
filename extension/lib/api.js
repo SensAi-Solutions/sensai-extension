@@ -108,6 +108,8 @@ export const toHandle = (f, token, botId, page) => guard(async () => {
       requestAt: Number.isFinite(x.requestAt) ? x.requestAt : null,
       requestSummary: str(x.requestSummary),
       lastUserAt: Number.isFinite(x.lastUserAt) ? x.lastUserAt : null,
+      // callbacks L3d: the request carries a number the platform may call (the runtime's one rule, never re-decided here)
+      callbackNumber: x.callbackNumber === true,
     })
   }
   return { kind: 'ok', items, hasNext: data.has_next === true }
@@ -137,6 +139,78 @@ export const resolveThread = (f, token, botId, threadId) => guard(async () => {
     const msg = typeof data?.error === 'string' && data.error.length <= 200 ? data.error : null
     return { kind: 'refused', message: msg }
   }
+  return { kind: 'error' }
+})
+
+// --- callbacks L3d (plan 2026-12-11 §5): the receptionist's callback name, her agent's callbacks, her queue ------------
+
+/** A server sentence written for a person (the gateway rebuilds every one of them), kept only when short. */
+const sentence = (data) => (typeof data?.error === 'string' && data.error.length <= 200 ? data.error : null)
+
+/** The signed-in member's callback name (lot N): null = not set (her first name is said), '' = the establishment, else
+ *  the name; her first name for the « au nom de » line. */
+export const me = (f, token) => guard(async () => {
+  const { status, data } = await call(f, '/api/me', { token })
+  if (status === 401) return { kind: 'expired' }
+  const u = data?.user
+  if (status !== 200 || !u || typeof u !== 'object') return { kind: 'error' }
+  return { kind: 'ok', firstName: str(u.firstName), callbackName: str(u.callbackName) }
+})
+
+/** `PUT /api/me {callbackName}` — the server applies its own rule; a 400 brings its sentence back. */
+export const setCallbackName = (f, token, value) => guard(async () => {
+  const { status, data } = await call(f, '/api/me', { method: 'PUT', token, body: { callbackName: value } })
+  if (status === 200) return { kind: 'ok' }
+  if (status === 401) return { kind: 'expired' }
+  if (status === 400) return { kind: 'invalid', message: sentence(data) }
+  return { kind: 'error' }
+})
+
+const ATTEMPT_STATES = new Set(['queued', 'dialing', 'in_call', 'ended', 'closed', 'cancelled', 'expired'])
+const OUTCOMES = new Set(['reached', 'no_answer', 'not_confirmed', 'failed'])
+const OFF_REASONS = new Set(['switch_off', 'no_line'])
+
+/** The agent's callbacks of the last 24 h (open ones first) and whether its button is on. One malformed attempt refuses
+ *  the whole answer, as the list does (a hidden queued callback would show a button the server then refuses). */
+export const callbacks = (f, token, botId) => guard(async () => {
+  if (!isId(botId)) return { kind: 'error' }
+  const { status, data } = await call(f, `/api/callbacks?botId=${encodeURIComponent(botId)}`, { token })
+  if (status === 401) return { kind: 'expired' }
+  if (status === 403) return { kind: 'forbidden' }
+  if (status === 429) return { kind: 'rate' }
+  if (status !== 200 || typeof data?.available !== 'boolean' || !Array.isArray(data.attempts)) return { kind: 'error' }
+  const attempts = []
+  for (const a of data.attempts) {
+    if (!a || !isId(a.attemptId) || !ATTEMPT_STATES.has(a.state)) return { kind: 'error' }
+    attempts.push({
+      attemptId: a.attemptId, threadId: isId(a.threadId) ? a.threadId : null, state: a.state,
+      outcome: OUTCOMES.has(a.outcome) ? a.outcome : null, endedAt: Number.isFinite(a.endedAt) ? a.endedAt : null,
+      mine: a.mine === true, closeReason: typeof a.closeReason === 'string' ? a.closeReason.slice(0, 32) : null,
+    })
+  }
+  const reason = data.available ? null : OFF_REASONS.has(data.reason) ? data.reason : 'other'
+  return { kind: 'ok', available: data.available, reason, attempts }
+})
+
+/** « Rappeler »: queues a callback of the request. A refusal wrote nothing; any other failure may have (unknown). */
+export const enqueueCallback = (f, token, botId, requestKey) => guard(async () => {
+  if (!isId(botId) || typeof requestKey !== 'string' || !REQUEST_KEY.test(requestKey)) return { kind: 'error' }
+  const { status, data } = await call(f, '/api/callbacks', { method: 'POST', token, body: { botId, requestKey } })
+  if (status === 201 && isId(data?.attemptId)) return { kind: 'ok', attemptId: data.attemptId }
+  if (status === 401) return { kind: 'expired' }
+  if (status === 429) return { kind: 'rate' }
+  if ([400, 402, 403, 404, 409, 422].includes(status)) return { kind: 'refused', message: sentence(data) }
+  return { kind: 'error' }
+})
+
+/** « Retirer »: her own callback, while it is still in line (404 = already gone or dialled). */
+export const cancelCallback = (f, token, attemptId) => guard(async () => {
+  if (!isId(attemptId)) return { kind: 'error' }
+  const { status } = await call(f, `/api/callbacks/${attemptId}`, { method: 'DELETE', token })
+  if (status === 204) return { kind: 'ok' }
+  if (status === 401) return { kind: 'expired' }
+  if (status === 404) return { kind: 'gone' }
+  if (status === 429) return { kind: 'rate' }
   return { kind: 'error' }
 })
 

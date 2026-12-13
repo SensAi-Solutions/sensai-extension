@@ -23,7 +23,7 @@ registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
   <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
-  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">2657b90be5c132dff55c9d0c788146ba7f5aed885e13e075f69cba02592609b4 (version 0.2.2)</span>.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">dd6eef75c249220fdcf97fe93afdeb7d9b71b703055fd40cee646f865ed00f2b (version 0.3.0)</span>.</li>
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
@@ -61,6 +61,16 @@ déconnectez-vous en partant.</p>
   <li>Si la demande de ce client a déjà été traitée, le panneau l’indique dès la sélection (« Plus rien à traiter pour ce client ») et ne propose pas de résoudre. Si la vérification n’a pas pu se faire, le panneau affiche « État non vérifié » : « Résoudre le fil… » vérifie alors au clic.</li>
   <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
 </ul>
+<h3>Rappeler un client</h3>
+<ul>
+  <li>Quand les rappels sont activés pour votre agent, chaque client de la liste dont la demande porte un numéro de téléphone utilisable a un bouton « Rappeler ». Sinon, le panneau indique « pas de numéro ». Si les rappels ne sont pas activés, le panneau le dit une fois, en haut de la liste.</li>
+  <li>« Rappeler » ajoute le client à votre file. L’agent Sens&nbsp;Ai l’appelle en votre nom : il se présente, vérifie qu’il parle bien à la personne qui a contacté l’établissement, puis complète sa demande avec lui. Vos rappels partent un à la fois, entre 9&nbsp;h et 21&nbsp;h (heure de l’établissement).</li>
+  <li>La ligne du client montre où en est le rappel : « En file », « Appel en cours », puis par exemple « Rappelé à 10:42 : Joint » (ou « Pas de réponse », « Messagerie », « Non confirmé », « Échec »). « Ma file » compte vos rappels en attente et en cours.</li>
+  <li>« Retirer » enlève votre rappel de la file tant que l’appel n’est pas parti.</li>
+  <li>« Rappels au nom de : … » montre le nom que l’agent donne au client. « modifier » le change ; laissez le champ vide pour que l’agent se présente au nom de l’établissement.</li>
+  <li>Le résultat du rappel s’inscrit dans le registre, sur la ligne du client. Le client reste dans « À traiter » : résolvez-le quand sa demande est réglée.</li>
+  <li>Si un rappel est refusé, le panneau en donne la raison (par exemple « Ce numéro a atteint sa limite de rappels pour aujourd’hui »).</li>
+</ul>
 <h3>Bon usage</h3>
 <ul>
   <li>Gardez au plus deux onglets de boîte de réception Sens&nbsp;Ai visibles par établissement, chacun sur une seule page : ne faites pas défiler la liste des conversations jusqu’en bas, ce qui en charge d’autres. Au-delà, la boîte et le panneau peuvent répondre « trop de requêtes ».</li>
@@ -71,6 +81,7 @@ déconnectez-vous en partant.</p>
 <ul>
   <li><strong>Ne triez pas l’onglet « Registre »</strong> : utilisez « Données → Vues filtrées ». L’onglet est protégé : seuls le robot Sens&nbsp;Ai et le compte Google <strong>propriétaire du fichier</strong> peuvent le modifier. Avec un autre compte, un tri ou une modification est refusé, parfois sans message ; avec le compte propriétaire, un tri est accepté et mélange le registre.</li>
   <li>Ne supprimez pas une ligne : videz-la si besoin (avec le compte propriétaire). Ne modifiez pas la colonne A (« ID Sens Ai »).</li>
+  <li>Les colonnes L à P (« Statut », « Rappel le », « Issue du rappel », « Résultat du rappel », « Complété par le rappel ») sont écrites par Sens&nbsp;Ai : ne les modifiez pas. « Statut » vaut « À traiter », « Rappelé » ou « Résolu ».</li>
   <li>Vos propres notes vont dans un autre onglet du même fichier.</li>
   <li>Le fichier doit rester partagé en écriture avec le robot Sens&nbsp;Ai : <code>sensai-registre@sensai-production.iam.gserviceaccount.com</code>. Un Google Workspace qui interdit le partage hors de l’entreprise doit autoriser cette adresse.</li>
 </ul>

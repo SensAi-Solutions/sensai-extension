@@ -8,7 +8,8 @@
 // Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
-import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey } from './lib/api.js'
+import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback } from './lib/api.js'
+import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine } from './lib/callbacks.js'
 import { T } from './lib/texts.js'
 
 const view = document.getElementById('view')
@@ -42,6 +43,14 @@ let reading = false
 let rateBlocked = false // after a 429: no new attempt before the next scheduled read
 let locatorBusy = false // one inbox locator read in flight
 const resolvedAt = new Map() // threadId → time of its 200: a read begun before it never brings the client back
+// callbacks L3d (plan 2026-12-11 §5): the agent's callbacks, read with page 1 of the list; who the calls name
+let cb = null // { botId, available, reason, attempts } of the last read (a failed read keeps this agent's last one)
+let meInfo = null // { firstName, callbackName } of the signed-in member, null while unknown
+let meSeq = 0
+let meAsked = false // read once per token, and only once a callbacks read says the button is on
+let cbBusy = false // one callback write at a time
+let cbChangedAt = -Infinity // a callback read begun before a write of this panel is not applied (the next one is)
+let editingName = false // the name form is open: background reads do not re-render the list
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -90,6 +99,10 @@ async function setToken(next) {
   list = null
   rateBlocked = false
   resolvedAt.clear()
+  cb = null
+  meInfo = null
+  meSeq += 1
+  meAsked = false
   leaveRegister()
   if (!token) {
     disconnect()
@@ -99,6 +112,22 @@ async function setToken(next) {
   }
   signout.hidden = false
   await bindActiveTab()
+}
+
+/** The member's callback name and first name: once per token, the first time an agent's callbacks are on. */
+async function loadMe() {
+  meAsked = true
+  const mine = ++meSeq
+  const r = await me(fetch, token)
+  if (mine !== meSeq) return
+  if (r.kind === 'expired') return expire()
+  meInfo = r.kind === 'ok' ? { firstName: r.firstName, callbackName: r.callbackName } : null
+  refreshList()
+}
+
+/** The list re-rendered when it is on screen — never over the name form (what is typed would go). */
+function refreshList() {
+  if (mode === 'list' && ctx !== null && !editingName) renderList()
 }
 
 /** A 401: the token is dropped here only (never /auth/logout: it would also end the dashboard's sessions). */
@@ -132,6 +161,7 @@ function leaveRegister() {
   mode = 'list'
   confirmFrom = null
   listNote = null
+  editingName = false
 }
 
 async function bindActiveTab() {
@@ -261,12 +291,144 @@ function renderList() {
     more.addEventListener('click', () => requestRead('more', true))
   }
   let body = null
-  if (shown) body = shown.items.length ? el('ul', { class: 'items' }, ...shown.items.map(itemNode)) : el('p', { class: 'muted', text: T.nothing })
-  render(el('h2', { text: shown ? T.toHandleCount(shown.items.length, shown.hasNext) : T.toHandle }), status, body,
+  const c = cbFor(shown)
+  if (shown) body = shown.items.length ? el('ul', { class: 'items' }, ...shown.items.map((it) => itemNode(it, c))) : el('p', { class: 'muted', text: T.nothing })
+  render(el('h2', { text: shown ? T.toHandleCount(shown.items.length, shown.hasNext) : T.toHandle }), status, callbackHead(c), body,
     el('div', { class: 'actions' }, refresh, more))
 }
 
-function itemNode(it) {
+// --- callbacks (L3d) --------------------------------------------------------------------------------------------------
+
+const cbFor = (shown) => (shown && cb && cb.botId === shown.botId ? cb : null)
+
+/** Under the title: why the button is off (once), or who the calls name and her own queue. */
+function callbackHead(c) {
+  if (!c) return null
+  if (!c.available) return el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other })
+  const q = myQueue(c.attempts)
+  return el('div', { class: 'callbacks' }, nameLine(),
+    q.queued + q.inProgress > 0 ? el('p', { class: 'meta', text: T.myQueue(q.queued, q.inProgress) }) : null)
+}
+
+function nameLine() {
+  if (!meInfo) return null
+  if (editingName) return nameForm()
+  const who = spokenName(meInfo)
+  const edit = el('button', { type: 'button', class: 'link', text: T.callbackEdit })
+  edit.addEventListener('click', () => { editingName = true; renderList() })
+  return el('p', { class: 'meta' }, who ? T.callbackAs(who) : T.callbackAsEstablishment, ' · ', edit)
+}
+
+/** Edited in place, checked with the server's own rule before it is sent (the server decides). */
+function nameForm() {
+  const input = el('input', { type: 'text', autocomplete: 'off', value: meInfo.callbackName ?? meInfo.firstName ?? '' })
+  const save = el('button', { type: 'submit', class: 'primary', text: T.save })
+  const cancel = el('button', { type: 'button', class: 'secondary', text: T.no })
+  const err = el('p', { class: 'error', role: 'alert' })
+  const form = el('form', { class: 'name-form' }, el('label', {}, T.callbackNameLabel, input), el('div', { class: 'actions' }, save, cancel), err)
+  cancel.addEventListener('click', () => { editingName = false; renderList() })
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const n = normalizeCallbackName(input.value)
+    if (!n.ok) { err.textContent = T.callbackNameInvalid; return }
+    save.disabled = true
+    const t = session.listTicket()
+    const r = await setCallbackName(fetch, token, n.value)
+    if (!session.isListCurrent(t) || !form.isConnected) return
+    save.disabled = false
+    if (r.kind === 'expired') return expire()
+    if (r.kind !== 'ok') { err.textContent = r.kind === 'invalid' ? (r.message || T.callbackNameInvalid) : T.network; return }
+    meInfo = { ...meInfo, callbackName: n.value }
+    editingName = false
+    renderList()
+  })
+  return form
+}
+
+/** An item's callback: its attempt's line, « Retirer » on her own queued one, « Rappeler » when none is open. */
+function callbackRow(it, c) {
+  if (!c || !c.available) return null
+  const a = attemptOf(c.attempts, it.threadId)
+  const nodes = []
+  const line = a ? attemptLine(a) : null
+  if (line) nodes.push(el('span', { class: 'meta', text: line }))
+  if (a && a.state === 'queued' && a.mine) {
+    const w = el('button', { type: 'button', class: 'secondary', text: T.withdraw })
+    if (cbBusy) w.disabled = true
+    w.addEventListener('click', () => { void withdraw(a) })
+    nodes.push(w)
+  }
+  if (!a || !isOpen(a)) {
+    if (it.callbackNumber) {
+      const b = el('button', { type: 'button', class: 'secondary', text: T.callBack })
+      if (cbBusy) b.disabled = true
+      b.addEventListener('click', () => { void callBack(it) })
+      nodes.push(b)
+    } else nodes.push(el('span', { class: 'meta', text: T.noNumber }))
+  }
+  return el('div', { class: 'actions callback' }, ...nodes)
+}
+
+/** A write's outcome, kept until the receptionist acts again. */
+const cbOutcome = (text, cls) => { listNote = { text, cls, outcome: true } }
+
+async function callBack(it) {
+  if (cbBusy || !cb || mode !== 'list') return
+  const t = session.listTicket()
+  const botId = cb.botId
+  cbBusy = true
+  refreshList()
+  let r
+  try { r = await enqueueCallback(fetch, token, botId, it.requestKey) } finally { cbBusy = false }
+  if (!session.isListCurrent(t)) return
+  if (r.kind === 'expired') return expire()
+  cbChangedAt = Date.now()
+  if (r.kind === 'ok') {
+    if (cb?.botId === botId) cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null })
+    cbOutcome(T.callbackAdded, 'ok')
+  } else if (r.kind === 'refused') {
+    cbOutcome(r.message || T.callbackFailed, 'error')
+    requestRead('refresh')
+  } else if (r.kind === 'rate') {
+    cbOutcome(T.tooMany, 'error')
+  } else {
+    // may have been written: the list read again says (never a second POST by itself)
+    cbOutcome(T.callbackUnknown, 'error')
+    requestRead('refresh')
+  }
+  refreshList()
+}
+
+async function withdraw(a) {
+  if (cbBusy || mode !== 'list') return
+  const t = session.listTicket()
+  cbBusy = true
+  refreshList()
+  let r
+  try { r = await cancelCallback(fetch, token, a.attemptId) } finally { cbBusy = false }
+  if (!session.isListCurrent(t)) return
+  if (r.kind === 'expired') return expire()
+  cbChangedAt = Date.now()
+  if (r.kind === 'ok') {
+    a.state = 'cancelled'
+    a.closeReason = 'withdrawn'
+    cbOutcome(T.callbackWithdrawn, 'ok')
+  } else {
+    cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.tooMany : T.network, 'error')
+    if (r.kind !== 'rate') requestRead('refresh')
+  }
+  refreshList()
+}
+
+/** A callbacks read: applied unless a write of this panel came after it began; a failure keeps this agent's last state. */
+function applyCallbacks(c, botId, startedAt) {
+  if (c.kind === 'ok') {
+    if (cbChangedAt < startedAt) cb = { botId, available: c.available, reason: c.reason, attempts: c.attempts }
+    if (c.available && !meAsked) void loadMe()
+  } else if (c.kind === 'forbidden' || cb?.botId !== botId) cb = null
+}
+
+function itemNode(it, c) {
   const meta = [it.lastUserAt !== null ? T.when(it.lastUserAt) : '', T.channel(it.channelsUsed)].filter(Boolean).join(' · ')
   const who = it.assignedToUserId === null ? null : it.isMine ? T.takenByYou : T.takenBy(it.assignedToName || T.someone)
   const open = el('a', { class: 'button secondary', href: conversationUrl(conversationOfKey(it.requestKey)), target: '_blank', rel: 'noopener noreferrer', text: T.open })
@@ -280,7 +442,8 @@ function itemNode(it) {
     meta ? el('div', { class: 'meta', text: meta }) : null,
     el('p', { class: 'summary', text: it.requestSummary || it.lastUserMessageExcerpt || '' }),
     who ? el('p', { class: 'meta', text: who }) : null,
-    el('div', { class: 'actions' }, open, resolve))
+    el('div', { class: 'actions' }, open, resolve),
+    callbackRow(it, c))
 }
 
 /** Back to the list (« ← Retour », « Annuler », after a final click), read again at once when asked. */
@@ -348,9 +511,12 @@ async function readList(kind) {
       botId = b.botId
     }
     const page = more ? more.page + 1 : 1
-    const r = await toHandle(fetch, token, botId, page)
+    // page 1 reads the agent's callbacks beside it (one more request per read, in the relay's 30 / min per organisation)
+    const [r, c] = await Promise.all([toHandle(fetch, token, botId, page), more ? null : callbacks(fetch, token, botId)])
     if (!session.isListCurrent(t)) return
     if (r.kind !== 'ok') return listFailed(r)
+    if (c?.kind === 'expired') return expire()
+    if (c) applyCallbacks(c, botId, startedAt)
     // a client resolved while this read was in flight stays gone; what this read saw is not remembered any longer
     const items = r.items.filter((i) => !(resolvedAt.get(i.threadId) >= startedAt))
     for (const [id, at] of resolvedAt) if (at < startedAt) resolvedAt.delete(id)
@@ -363,7 +529,7 @@ async function readList(kind) {
       list = { ctx, botId, items, page: 1, hasNext: r.hasNext }
     }
     if (!listNote?.outcome) listNote = null // an outcome stays until the receptionist acts again
-    if (mode === 'list') renderList()
+    if (mode === 'list' && !editingName) renderList()
   } finally {
     reading = false
     arm()
