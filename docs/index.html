@@ -23,7 +23,7 @@ registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
   <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
-  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">0a315465f1b1e6f3f480e287cb4183a8826b3f4fe23b52a49faf5df0df911188 (version 0.3.0)</span>.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">519548383b6751f60a054b9be479909ee36dc52a8093c83c64ae9bd7c1123eee (version 0.4.0)</span>.</li>
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
@@ -61,16 +61,19 @@ déconnectez-vous en partant.</p>
   <li>Si la demande de ce client a déjà été traitée, le panneau l’indique dès la sélection (« Plus rien à traiter pour ce client ») et ne propose pas de résoudre. Si la vérification n’a pas pu se faire, le panneau affiche « État non vérifié » : « Résoudre le fil… » vérifie alors au clic.</li>
   <li>Une ligne que vous avez ajoutée vous-même affiche « Ligne sans demande Sens Ai » : c’est normal.</li>
 </ul>
-<h3>Rappeler un client</h3>
+<h3>Rappeler des clients : votre file</h3>
 <ul>
-  <li>Quand les rappels sont activés pour votre agent, chaque client de la liste dont la demande porte un numéro de téléphone donné ou confirmé par le client a un bouton « Rappeler ». Sinon, le panneau indique « pas de numéro ». Si les rappels ne sont pas activés, le panneau le dit une fois, en haut de la liste.</li>
-  <li>Seuls les numéros de l’Union européenne, de Norvège, d’Islande et du Liechtenstein peuvent être appelés, et pas les numéros en 08 : pour un autre numéro, le clic est refusé avec sa raison.</li>
-  <li>« Rappeler » ajoute le client à votre file. L’agent Sens&nbsp;Ai l’appelle pour vous : il se présente, vérifie qu’il parle bien à la personne qui a contacté l’établissement, lui dit que vous le rappellerez dès que possible et lui propose de commencer tout de suite à compléter sa demande. Vos rappels partent un à la fois, entre 9&nbsp;h et 21&nbsp;h (heure de l’établissement).</li>
-  <li>La ligne du client montre où en est le rappel : « En file », « Appel en cours », puis par exemple « Rappelé à 10:42 : Joint » (ou « Pas de réponse », « Messagerie », « Non confirmé », « Échec », « Inconnue »). « Rappel non passé » : l’appel n’a pas pu partir (par exemple, resté en file plus de 24&nbsp;heures). Un rappel sans réponse n’est pas relancé tout seul : cliquez à nouveau sur « Rappeler ». « Ma file » compte vos rappels en attente et en cours.</li>
-  <li>« Retirer » enlève votre rappel de la file tant que l’appel n’est pas parti.</li>
-  <li>« Rappels au nom de : … » montre le nom que l’agent donne au client. « modifier » le change ; laissez le champ vide pour que l’agent se présente au nom de l’établissement. Pendant la modification, les boutons « Rappeler » et « Retirer » sont inactifs.</li>
+  <li>Quand les rappels sont activés pour votre agent, chaque client de la liste dont la demande porte un numéro de téléphone donné ou confirmé par le client a un bouton « Ajouter à ma file ». Sinon, le panneau indique « pas de numéro ». Si les rappels ne sont pas activés, le panneau le dit une fois, en haut de la liste.</li>
+  <li>Seuls les numéros de l’Union européenne, de Norvège, d’Islande et du Liechtenstein peuvent être appelés, et pas les numéros en 08 : pour un autre numéro, l’ajout est refusé avec sa raison.</li>
+  <li>Préparez d’abord votre file : « Ajouter à ma file » sur chaque client à rappeler. Tant que la file n’est pas lancée, rien ne part. « Ma file (n) », en haut de la liste, ouvre votre file : les clients dans l’ordre où ils seront appelés.</li>
+  <li>« Lancer » démarre la file. L’agent Sens&nbsp;Ai appelle vos clients l’un après l’autre : il se présente, vérifie qu’il parle bien à la personne qui a contacté l’établissement, lui dit que vous le rappellerez dès que possible et lui propose de commencer tout de suite à compléter sa demande. Les appels partent entre 9&nbsp;h et 21&nbsp;h (heure de l’établissement) : une file lancée le soir part le lendemain à 9&nbsp;h. Suspendez votre file en fin de journée si vous ne voulez pas d’appel en votre absence.</li>
+  <li>Un client ajouté pendant que la file tourne part après les autres. « Suspendre » met en pause les appels qui ne sont pas encore partis ; « Lancer » les reprend.</li>
+  <li>Dans votre file, ↑ et ↓ changent l’ordre des appels à venir, « Annuler » retire un appel, « Vider la file » retire tous les appels à venir (une confirmation vous est demandée). L’appel en cours ne peut être ni suspendu ni annulé : il va jusqu’au bout.</li>
+  <li>La ligne du client montre où en est le rappel : « Dans ma file » (ou « Dans la file d’une collègue »), « Appel en cours », puis par exemple « Rappelé à 10:42 : Joint » (ou « Joint — souhaite vous parler », « Pas de réponse », « Messagerie », « Non confirmé », « Échec », « Inconnue »). « Joint — souhaite vous parler » : le client a demandé à parler à quelqu’un ; l’agent lui a dit que vous le rappellerez personnellement. « Rappel non passé » : l’appel n’a pas pu partir (par exemple, resté plus de 24&nbsp;heures dans la file sans être lancé). Un rappel sans réponse n’est pas relancé tout seul : ajoutez à nouveau le client à votre file.</li>
+  <li>« Retirer », sur la ligne du client, enlève votre rappel de la file tant que l’appel n’est pas parti.</li>
+  <li>« Rappels au nom de : … » montre le nom que l’agent donne au client. « modifier » le change ; laissez le champ vide pour que l’agent se présente au nom de l’établissement. Pendant la modification, les boutons de rappel sont inactifs.</li>
   <li>Le résultat du rappel s’inscrit dans le registre, sur la ligne du client. Le client reste dans « À traiter » et attend votre rappel : lisez le résultat, rappelez-le ou traitez sa demande, puis résolvez-le.</li>
-  <li>Si un rappel est refusé, le panneau en donne la raison (par exemple « Ce numéro a atteint sa limite de rappels pour aujourd’hui »).</li>
+  <li>Si un ajout ou une action est refusé, le panneau en donne la raison (par exemple « Ce numéro a atteint sa limite de rappels pour aujourd’hui »).</li>
 </ul>
 <h3>Bon usage</h3>
 <ul>

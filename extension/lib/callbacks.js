@@ -35,19 +35,24 @@ export const attemptOf = (attempts, threadId) => (threadId === null ? null : att
 /** Open = the request has a callback in progress (an ended call still has its result to write): no second one. */
 export const isOpen = (a) => a.state === 'queued' || a.state === 'dialing' || a.state === 'in_call' || a.state === 'ended'
 
-/** Her own line: how many of HER callbacks wait, how many are calling. */
+/** L3e — her queue of this agent: her live call (at most one) and her queued callbacks in the queue's order (position,
+ *  then as listed). */
 export function myQueue(attempts) {
   const mine = attempts.filter((a) => a.mine)
-  return { queued: mine.filter((a) => a.state === 'queued').length, inProgress: mine.filter((a) => a.state === 'dialing' || a.state === 'in_call').length }
+  const live = mine.find((a) => a.state === 'dialing' || a.state === 'in_call') ?? null
+  const queued = mine.filter((a) => a.state === 'queued')
+    .map((a, i) => ({ a, i })).sort((x, y) => (x.a.position ?? Infinity) - (y.a.position ?? Infinity) || x.i - y.i).map((x) => x.a)
+  return { live, queued, ready: queued.filter((a) => !a.launched).length }
 }
 
 /** What an item says of its attempt; null = nothing (withdrawn by a receptionist). */
 export function attemptLine(a, now = Date.now()) {
-  if (a.state === 'queued') return T.cbQueued
+  if (a.state === 'queued') return a.mine ? T.cbQueued : T.cbQueuedColleague
   if (a.state === 'dialing' || a.state === 'in_call') return T.cbInCall
   // a call that ended says its outcome; an unknown one is « Inconnue », as in the register (never « non passé »)
   if ((a.state === 'ended' || a.state === 'closed') && a.endedAt !== null) {
-    const issue = a.outcome === 'no_answer' && a.closeReason === 'voicemail' ? T.cbIssues.voicemail : T.cbIssues[a.outcome] ?? T.cbIssues.unknown
+    const issue = a.outcome === 'no_answer' && a.closeReason === 'voicemail' ? T.cbIssues.voicemail
+      : a.outcome === 'reached' && a.closeReason === 'wants_human' ? T.cbIssues.wantsHuman : T.cbIssues[a.outcome] ?? T.cbIssues.unknown
     return T.cbDone(T.when(a.endedAt, now), issue)
   }
   if (a.state === 'cancelled' && a.closeReason === 'withdrawn') return null

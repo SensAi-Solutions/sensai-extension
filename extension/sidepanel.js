@@ -4,11 +4,13 @@
 //   Sens Ai (never from the sheet), with « Ouvrir » and « Résoudre »;
 // - DETAIL: a register row selected after the first one, « Demande Sens Ai — ligne N », « Ouvrir », and « Résoudre le fil… »
 //   unless its state, read at the selection, says there is nothing to resolve (owner 12-11);
-// - CONFIRM: « Résoudre » from the list or from a detail; at the final click the thread is read again and compared.
+// - CONFIRM: « Résoudre » from the list or from a detail; at the final click the thread is read again and compared;
+// - QUEUE (L3e, design 2026-12-13 v0.2 §3.1): her callback queue of the agent — « Lancer », « Suspendre », « Vider la file »,
+//   ↑ / ↓ and « Annuler »; the clients are added from the list (« Ajouter à ma file »).
 // Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
-import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback } from './lib/api.js'
+import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback, queueCommand, moveCallback } from './lib/api.js'
 import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine } from './lib/callbacks.js'
 import { T } from './lib/texts.js'
 
@@ -30,7 +32,7 @@ let checkWaiter = null // the one « check » in flight: { id, finish }
 let ctx = null // `<spreadsheetId>#<gid>`; null until the port's first selection
 let reg = null // { spreadsheetId, gid } of ctx
 let halted = null // { text, cls } shown instead of the list (not a register, no inbox access): nothing is read
-let mode = 'list' // 'list' | 'detail' | 'confirm'
+let mode = 'list' // 'list' | 'detail' | 'confirm' | 'queue'
 let confirmFrom = null // 'list' | 'detail' while mode is 'confirm'
 let list = null // the last list read with this token: { ctx, botId, items, page, hasNext }
 let listNote = null // { text, cls, outcome } under the list's title
@@ -44,7 +46,8 @@ let rateBlocked = false // after a 429: no new attempt before the next scheduled
 let locatorBusy = false // one inbox locator read in flight
 const resolvedAt = new Map() // threadId → time of its 200: a read begun before it never brings the client back
 // callbacks L3d (plan 2026-12-11 §5): the agent's callbacks, read with page 1 of the list; who the calls name
-let cb = null // { botId, available, reason, attempts } of the last read (a failed read keeps this agent's last one)
+let cb = null // { botId, available, reason, attempts, running } of the last read (a failed read keeps this agent's last one)
+let clearAsk = false // L3e: « Vider la file » asked — its confirmation is on screen
 let meInfo = null // { firstName, callbackName } of the signed-in member, null while unknown
 let meSeq = 0
 let meAsked = false // read once per token, and only once a callbacks read says the button is on
@@ -129,10 +132,13 @@ async function loadMe() {
   refreshList()
 }
 
-/** The list re-rendered when it is on screen — never over the name form (what is typed would go). */
+/** The list re-rendered when it is on screen — never over the name form (what is typed would go); the queue view too. */
 function refreshList() {
   if (mode === 'list' && ctx !== null && !editingName) renderList()
+  else if (mode === 'queue' && ctx !== null) renderQueue()
 }
+/** A view that reads in the background and shows the list's status line: the list, and the queue view. */
+const reads = () => mode === 'list' || mode === 'queue'
 
 /** A 401: the token is dropped here only (never /auth/logout: it would also end the dashboard's sessions). */
 function expire() {
@@ -215,6 +221,7 @@ function onSelection(m) {
   if (here === null || here !== ctx) return enterRegister(m, here, sel)
   if (halted) return
   if (mode === 'confirm' && confirmFrom === 'list') return // a list confirmation ignores row changes (plan §7 n° 4)
+  if (mode === 'queue') return // the queue view ignores row changes: it is left by « ← Retour »
   // moving within the row already taken in asks nothing again (each lookup is a Google read)
   const key = rowKey(m, sel)
   if (key && session.sameRow(key)) return
@@ -271,14 +278,14 @@ async function handle(m, ticket) {
  *  again; a TRANSIENT line (recherche, actualisation, non actualisée) is what a background read replaces. */
 function note(text, cls = 'muted', outcome = false) {
   listNote = text ? { text, cls, outcome } : null
-  if (mode === 'list' && listStatus?.isConnected) say(listStatus, text ?? '', cls)
+  if (reads() && listStatus?.isConnected) say(listStatus, text ?? '', cls)
 }
 
 /** A background read's own line. Over a retained outcome both are shown, and the outcome stays stored: the next
  *  successful read shows it alone again. */
 function readNote(text, cls) {
   if (!listNote?.outcome) return note(text, cls)
-  if (mode === 'list' && listStatus?.isConnected) say(listStatus, `${listNote.text} ${text}`, cls)
+  if (reads() && listStatus?.isConnected) say(listStatus, `${listNote.text} ${text}`, cls)
 }
 
 function renderList() {
@@ -305,13 +312,154 @@ function renderList() {
 
 const cbFor = (shown) => (shown && cb && cb.botId === shown.botId ? cb : null)
 
-/** Under the title: why the button is off (once), or who the calls name and her own queue. */
+/** Under the title: why the button is off (once), or who the calls name; and « Ma file (n) », which opens her queue — also
+ *  while the callbacks are off: her calls launched before stay hers to suspend or clear (Codex r1 #8). */
 function callbackHead(c) {
   if (!c) return null
-  if (!c.available) return el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other })
   const q = myQueue(c.attempts)
-  return el('div', { class: 'callbacks' }, nameLine(),
-    q.queued + q.inProgress > 0 ? el('p', { class: 'meta', text: T.myQueue(q.queued, q.inProgress) }) : null)
+  const n = q.queued.length + (q.live ? 1 : 0)
+  let queue = null
+  if (n > 0) {
+    const b = el('button', { type: 'button', class: 'link', text: T.myQueueButton(n) })
+    if (editingName) b.disabled = true
+    b.addEventListener('click', openQueue)
+    queue = el('p', { class: 'meta' }, b, ' — ', c.available && c.running ? T.queueRunShort : T.queuePauseShort)
+  }
+  if (!c.available) return el('div', { class: 'callbacks' }, el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }), queue)
+  return el('div', { class: 'callbacks' }, nameLine(), queue)
+}
+
+// --- her queue (L3e) -----------------------------------------------------------------------------------------------------
+
+function openQueue() {
+  if (mode !== 'list' || editingName) return
+  clearTimeout(debounce)
+  session.forgetRow()
+  session.ticket() // a row lookup in flight never moves the queue view to a detail
+  mode = 'queue'
+  clearAsk = false
+  renderQueue()
+  arm()
+}
+
+/** A call's client, from the list « À traiter » (by thread): a nameless one is « Client sans nom », as in the list; a client
+ *  beyond the loaded page is « Client ». */
+function nameOf(a) {
+  const it = list?.items.find((i) => i.threadId === a.threadId)
+  return it ? it.displayName?.trim() || T.noName : T.client
+}
+
+function renderQueue() {
+  listStatus = null
+  const status = el('p', { role: 'status', class: listNote?.cls ?? 'muted', text: listNote?.text ?? '' })
+  listStatus = status
+  const c = cbFor(list && list.ctx === ctx ? list : null)
+  if (!c) return render(el('h2', { text: T.queueTitle }), status, backButton())
+  const q = myQueue(c.attempts)
+  if (!q.queued.length) clearAsk = false // a question about calls that are gone never comes back by itself (review r1 #4)
+  // each render re-arms its buttons: a double click, or a click aimed at a row the re-render moved, lands on nothing (r1 #1)
+  const armedAt = Date.now() + CALLBACK_CLICK_ARM_MS
+  const btn = (text, cls, onClick, o = {}) => {
+    const b = el('button', { type: 'button', class: cls, text, ...(o.label ? { 'aria-label': o.label, title: o.label } : {}) })
+    if (cbBusy || o.off) b.disabled = true
+    b.addEventListener('click', () => { if (Date.now() >= armedAt) onClick() })
+    return b
+  }
+  const nodes = [el('h2', { text: T.queueTitle }), status]
+  if (!q.live && !q.queued.length) nodes.push(el('p', { class: 'muted', text: T.queueEmpty }))
+  // the callbacks off: nothing leaves — said instead of « en cours » / « lancez-la » (Codex r1 #8)
+  else if (!c.available) nodes.push(el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }))
+  else nodes.push(el('p', { class: 'meta', text: c.running ? T.queueRunning : q.ready ? T.queuePaused : T.queueStopped }))
+  if (q.live) nodes.push(el('p', { class: 'live', text: T.queueInCall(nameOf(q.live)) })) // never a button: it cannot be stopped
+  if (q.queued.length) {
+    nodes.push(el('ol', { class: 'items queue' }, ...q.queued.map((a, i) => {
+      const name = nameOf(a)
+      return el('li', { class: 'item' },
+        el('div', { class: 'name', text: name }),
+        el('div', { class: 'actions' },
+          btn('↑', 'secondary', () => { void move(a.attemptId, 'up') }, { label: T.moveUp(name), off: i === 0 }),
+          btn('↓', 'secondary', () => { void move(a.attemptId, 'down') }, { label: T.moveDown(name), off: i === q.queued.length - 1 }),
+          btn(T.cancelCall, 'secondary', () => { void withdraw(a.attemptId) }, { label: T.cancelCallOf(name) })))
+    })))
+  }
+  const actions = []
+  if (q.ready > 0 && c.available) actions.push(btn(T.launch, 'primary', () => { void command('launch') }))
+  if (c.running) actions.push(btn(T.suspend, 'secondary', () => { void command('suspend') }))
+  if (q.queued.length && !clearAsk) actions.push(btn(T.clearQueue, 'danger', () => { clearAsk = true; renderQueue() }))
+  if (actions.length) nodes.push(el('div', { class: 'actions' }, ...actions))
+  let no = null
+  if (clearAsk && q.queued.length) {
+    no = btn(T.clearNo, 'secondary', () => { clearAsk = false; renderQueue() })
+    nodes.push(el('div', { class: 'confirm' }, el('p', { text: T.clearConfirm(q.queued.length, q.live !== null) }), el('div', { class: 'actions' },
+      btn(T.clearYes, 'danger', () => { clearAsk = false; void command('clear') }), no)))
+  }
+  nodes.push(backButton())
+  render(...nodes)
+  no?.focus() // the safe answer has the focus, as in the resolve confirmation
+}
+
+/** The server's « running » rule on the attempts as shown: a launched open callback of hers. */
+const runningOf = (attempts) => attempts.some((a) => a.mine && a.launched && ['queued', 'dialing', 'in_call'].includes(a.state))
+
+/** « Lancer » / « Suspendre » / « Vider la file »: one write at a time; the attempts as shown NOW are updated by id, then the
+ *  list is read again (a refusal or an unknown outcome: the read says). */
+async function command(op) {
+  if (cbBusy || !cb || mode !== 'queue') return
+  const t = session.listTicket()
+  const botId = cb.botId
+  const shown = cb // the optimism applies to the attempts it was asked on, never to a read that came in meanwhile (Codex r1 #4)
+  const live = myQueue(cb.attempts).live !== null
+  cbBusy = true
+  renderQueue()
+  let r
+  try { r = await queueCommand(fetch, token, op, botId) } finally { cbBusy = false }
+  if (!session.isListCurrent(t)) return refreshList()
+  if (r.kind === 'expired') return expire()
+  cbChangedAt = Date.now()
+  if (r.kind === 'ok') {
+    if (cb === shown && cb.botId === botId) {
+      for (const a of cb.attempts.filter((x) => x.mine)) {
+        if (op === 'launch' && a.state === 'queued') a.launched = true
+        if (op === 'suspend' && ['queued', 'dialing', 'in_call'].includes(a.state)) a.launched = false
+        if (op === 'clear' && a.state === 'queued') { a.state = 'cancelled'; a.closeReason = 'withdrawn' }
+        if (op === 'clear' && (a.state === 'dialing' || a.state === 'in_call')) a.launched = false
+      }
+      cb.running = runningOf(cb.attempts)
+    }
+    cbOutcome(op === 'launch' ? T.launched : op === 'suspend' ? T.suspended(live) : T.cleared, 'ok')
+  } else {
+    cbOutcome(r.kind === 'rate' ? T.callbackRate : r.kind === 'refused' ? (r.message || T.queueFailed) : T.queueUnknown, 'error')
+  }
+  if (r.kind !== 'rate') requestRead('refresh')
+  refreshList()
+}
+
+/** « ↑ / ↓ »: the two positions swapped as shown once the server says it moved; else the list read again. */
+async function move(attemptId, direction) {
+  if (cbBusy || !cb || mode !== 'queue') return
+  const t = session.listTicket()
+  const botId = cb.botId
+  const shown = cb // the swap is relative: only on the attempts it was asked on (review r1 #2)
+  cbBusy = true
+  renderQueue()
+  let r
+  try { r = await moveCallback(fetch, token, attemptId, direction) } finally { cbBusy = false }
+  if (!session.isListCurrent(t)) return refreshList()
+  if (r.kind === 'expired') return expire()
+  cbChangedAt = Date.now()
+  if (r.kind === 'ok' && r.moved && cb !== shown) requestRead('refresh') // a read came in meanwhile: it may already show the move
+  else if (r.kind === 'ok' && r.moved && cb?.botId === botId) {
+    const q = myQueue(cb.attempts).queued
+    const i = q.findIndex((a) => a.attemptId === attemptId)
+    const j = direction === 'up' ? i - 1 : i + 1
+    if (i >= 0 && q[j] && q[i].position !== null && q[j].position !== null) [q[i].position, q[j].position] = [q[j].position, q[i].position]
+    else requestRead('refresh')
+  } else if (r.kind !== 'ok' || !r.moved) {
+    cbOutcome(r.kind === 'ok' ? T.moveRaced : r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate
+      : r.kind === 'refused' ? (r.message || T.queueFailed) : T.queueUnknown, 'error')
+    if (r.kind !== 'rate') requestRead('refresh')
+  }
+  refreshList()
 }
 
 function nameLine() {
@@ -400,10 +548,15 @@ async function callBack(it) {
   if (r.kind === 'ok') {
     // upserted by id: a read that already shows it adds no second one (Codex r1 #5)
     if (cb?.botId === botId && !cb.attempts.some((x) => x.attemptId === r.attemptId)) {
-      cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null })
+      // launched only while her queue runs (the server's rule, read in its INSERT); placed last of her queue
+      const last = myQueue(cb.attempts).queued.reduce((m, a) => Math.max(m, a.position ?? 0), 0)
+      cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true,
+        closeReason: null, launched: cb.running === true, position: last + 1 })
     }
     // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4)
     cbOutcome(T.callbackAdded(it.displayName?.trim() || T.noName), 'ok')
+    // launched or ready is the server's call (its queue may have stopped since the last read): the read says (L3e r1 #3)
+    requestRead('refresh')
   } else if (r.kind === 'refused') {
     cbOutcome(r.message || T.callbackFailed, 'error')
     requestRead('refresh')
@@ -418,8 +571,10 @@ async function callBack(it) {
 }
 
 async function withdraw(attemptId) {
-  if (cbBusy || editingName || mode !== 'list') return
+  if (cbBusy || editingName || !reads()) return
   const t = session.listTicket()
+  const asked = cb?.attempts.find((x) => x.attemptId === attemptId)
+  const name = asked ? nameOf(asked) : T.client // the client named: a click on a row that moved is seen (L3e r1 #1)
   cbBusy = true
   refreshList()
   let r
@@ -431,7 +586,7 @@ async function withdraw(attemptId) {
     // the attempt as shown NOW: a read may have replaced the list while the DELETE waited (Codex r1 #5)
     const a = cb?.attempts.find((x) => x.attemptId === attemptId)
     if (a) { a.state = 'cancelled'; a.closeReason = 'withdrawn' }
-    cbOutcome(T.callbackWithdrawn, 'ok')
+    cbOutcome(T.callbackWithdrawn(name), 'ok')
   } else {
     cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate : T.network, 'error')
     if (r.kind !== 'rate') requestRead('refresh')
@@ -442,7 +597,7 @@ async function withdraw(attemptId) {
 /** A callbacks read: applied unless a write of this panel came after it began; a failure keeps this agent's last state. */
 function applyCallbacks(c, botId, startedAt) {
   if (c.kind === 'ok') {
-    if (cbChangedAt < startedAt) cb = { botId, available: c.available, reason: c.reason, attempts: c.attempts }
+    if (cbChangedAt < startedAt) cb = { botId, available: c.available, reason: c.reason, attempts: c.attempts, running: c.running }
     if (c.available && !meAsked) void loadMe()
   } else if (c.kind === 'forbidden' || cb?.botId !== botId) cb = null
 }
@@ -496,7 +651,7 @@ function requestRead(kind, byHand = false) {
 function arm() {
   clearTimeout(readTimer)
   readTimer = null
-  if (mode !== 'list' || ctx === null || halted || reading) return
+  if (!reads() || ctx === null || halted || reading) return
   const at = lastReadAt + (wanted ? LIST_MIN_GAP_MS : LIST_POLL_MS)
   readTimer = setTimeout(fire, Math.max(0, at - Date.now()))
 }
@@ -504,7 +659,7 @@ function arm() {
 function fire() {
   readTimer = null
   // a hidden panel reads nothing; it reads again when it is shown (the visibilitychange listener below)
-  if (mode !== 'list' || ctx === null || halted || reading || document.hidden) return
+  if (!reads() || ctx === null || halted || reading || document.hidden) return
   if (!wanted) rateBlocked = false // the scheduled read: the next attempt after a 429
   const kind = wanted ?? 'refresh'
   wanted = null
@@ -512,7 +667,7 @@ function fire() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && mode === 'list' && ctx !== null && !halted) requestRead('refresh')
+  if (!document.hidden && reads() && ctx !== null && !halted) requestRead('refresh')
 })
 
 async function readList(kind) {
@@ -552,6 +707,7 @@ async function readList(kind) {
     }
     if (!listNote?.outcome) listNote = null // an outcome stays until the receptionist acts again
     if (mode === 'list' && !editingName) renderList()
+    else if (mode === 'queue') renderQueue()
     if (cbFailed) {
       if (c.kind === 'rate') { rateBlocked = true; wanted = null }
       readNote(c.kind === 'rate' ? T.cbNotRefreshedRate : T.cbNotRefreshed, 'error')
@@ -568,7 +724,7 @@ function listFailed(r) {
     // nothing more is read for this register until it is reported again (tab return): a register bound later is seen then
     halted = r.kind === 'not_a_register' ? { text: T.notRegister, cls: 'muted' } : { text: T.noAccess, cls: 'error' }
     if (list?.ctx === ctx) list = null
-    if (mode === 'list') renderList()
+    if (reads()) { mode = 'list'; renderList() }
     return
   }
   if (r.kind === 'rate') {

@@ -27,3 +27,9 @@ button.link { border: none; background: transparent; color: inherit; padding: 0;
 /* callbacks (L3d) */
 .callback { align-items: center; margin-top: 6px; }
 .name-form input { width: 100%; }
+
+/* her queue (L3e) */
+ol.items { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.live { font-weight: 600; }
+.confirm { border: 1px solid #fca5a5; border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+.confirm p { margin: 0 0 8px; }
