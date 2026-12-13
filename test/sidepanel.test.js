@@ -1347,7 +1347,7 @@ describe('callbacks L3d', () => {
     expect(li(1).textContent).toContain('Dans ma file')
     expect(button('Retirer', li(1))).toBeTruthy()
     expect(button('Ajouter à ma file', li(1))).toBeUndefined()
-    expect(text()).toContain('Client 1 ajouté à votre file.')
+    expect(text()).toContain('Rappel de Client 1 ajouté à votre file.')
     expect(text()).toContain('Ma file (1)')
   })
 
@@ -1387,7 +1387,7 @@ describe('callbacks L3d', () => {
     await press(button('Retirer', li(1)))
     await flush()
     expect(s.calls('cbDel')[0][0]).toContain('/api/callbacks/att-1')
-    expect(text()).toContain('Rappel retiré de votre file.')
+    expect(text()).toContain('Rappel de Client 1 retiré de votre file.')
     expect(button('Ajouter à ma file', li(1))).toBeTruthy()
     const second = await open({ me: ME(), cbList: CB([att()]), list: LIST, cbDel: () => json(404, {}) })
     await press(button('Retirer', li(1)))
@@ -1595,6 +1595,8 @@ describe('callbacks L3e — her queue', () => {
   const queueRows = () => [...view().querySelectorAll('ol.queue li')].map((li) => li.querySelector('.name').textContent)
   const byLabel = (label, root = view()) => [...root.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label)
   const openQueue = async () => { button(text().match(/Ma file \(\d+\)/)[0]).click(); await flush() }
+  // the queue's buttons are armed CALLBACK_CLICK_ARM_MS after each render (review r1 #1): a deliberate click comes later
+  const press = async (find) => { await vi.advanceTimersByTimeAsync(600); find().click(); await flush() }
   const paused = [att(), att({ attemptId: 'att-2', threadId: 'thr-2', position: 2 }), att({ attemptId: 'att-9', threadId: 'thr-9', position: 3 })]
 
   it('« Ma file (n) — en pause » opens her queue: the clients in order, ↑ / ↓ at the ends off, « Lancer », never « Suspendre »', async () => {
@@ -1603,8 +1605,8 @@ describe('callbacks L3e — her queue', () => {
     await openQueue()
     expect(queueRows()).toEqual(['Client 1', 'Client 2', 'Client']) // beyond the loaded page: « Client »
     expect(text()).toContain('File en pause : lancez-la pour appeler.')
-    expect(byLabel('Monter', view().querySelectorAll('ol.queue li')[0]).disabled).toBe(true)
-    expect(byLabel('Descendre', view().querySelectorAll('ol.queue li')[2]).disabled).toBe(true)
+    expect(byLabel('Monter Client 1').disabled).toBe(true)
+    expect(byLabel('Descendre Client').disabled).toBe(true)
     expect(button('Lancer')).toBeTruthy()
     expect(button('Suspendre')).toBeUndefined()
     button(T.back).click()
@@ -1616,8 +1618,7 @@ describe('callbacks L3e — her queue', () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: paused }), list: LIST,
       cbOp: () => json(200, { changed: 3 }) })
     await openQueue()
-    button('Lancer').click()
-    await flush()
+    await press(() => button('Lancer'))
     expect(s.calls('cbOp').map(([u, init]) => [new URL(u).pathname, JSON.parse(init.body)])).toEqual([['/api/callbacks/launch', { botId: 'bot-1' }]])
     expect(text()).toContain('File lancée.')
     expect(text()).toContain('File en cours')
@@ -1634,8 +1635,7 @@ describe('callbacks L3e — her queue', () => {
     expect(live.textContent).toBe('Appel en cours : Client 1')
     expect(live.querySelector('button')).toBeNull()
     expect(queueRows()).toEqual(['Client 2'])
-    button('Suspendre').click()
-    await flush()
+    await press(() => button('Suspendre'))
     expect(new URL(s.calls('cbOp')[0][0]).pathname).toBe('/api/callbacks/suspend')
     expect(text()).toContain('File suspendue')
     expect(button('Lancer')).toBeTruthy()
@@ -1646,17 +1646,13 @@ describe('callbacks L3e — her queue', () => {
     const attempts = [att({ attemptId: 'live', state: 'dialing', launched: true }), att({ attemptId: 'att-2', threadId: 'thr-2', launched: true, position: 2 })]
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, running: true, attempts }), list: LIST, cbOp: () => json(200, { changed: 1 }) })
     await openQueue()
-    button('Vider la file').click()
-    await flush()
+    await press(() => button('Vider la file'))
     expect(text()).toContain('Retirer l’appel à venir de votre file ? L’appel en cours continue.')
-    button('Non').click()
-    await flush()
+    await press(() => button('Non'))
     expect(s.calls('cbOp')).toHaveLength(0)
-    button('Vider la file').click()
-    await flush()
+    await press(() => button('Vider la file'))
     expect(view().querySelector('.confirm button.danger').textContent).toBe('Oui, vider')
-    view().querySelector('.confirm button.danger').click()
-    await flush()
+    await press(() => view().querySelector('.confirm button.danger'))
     expect(new URL(s.calls('cbOp')[0][0]).pathname).toBe('/api/callbacks/clear')
     expect(queueRows()).toEqual([])
     expect(text()).toContain('File vidée.')
@@ -1667,12 +1663,10 @@ describe('callbacks L3e — her queue', () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: paused.slice(0, 2) }), list: LIST,
       cbMove: () => json(200, { moved: true }), cbDel: () => new Response(null, { status: 204 }) })
     await openQueue()
-    byLabel('Descendre', view().querySelectorAll('ol.queue li')[0]).click()
-    await flush()
+    await press(() => byLabel('Descendre Client 1'))
     expect(s.calls('cbMove').map(([u, init]) => [new URL(u).pathname, JSON.parse(init.body)])).toEqual([['/api/callbacks/att-1/move', { direction: 'down' }]])
     expect(queueRows()).toEqual(['Client 2', 'Client 1'])
-    button('Annuler', view().querySelectorAll('ol.queue li')[0]).click()
-    await flush()
+    await press(() => button('Annuler', view().querySelectorAll('ol.queue li')[0]))
     expect(new URL(s.calls('cbDel')[0][0]).pathname).toBe('/api/callbacks/att-2')
     expect(queueRows()).toEqual(['Client 1'])
   })
@@ -1682,13 +1676,11 @@ describe('callbacks L3e — her queue', () => {
       cbOp: () => json(503, {}), cbMove: () => json(200, { moved: false }) })
     await openQueue()
     const before = s.calls('cbList').length
-    button('Lancer').click()
-    await flush()
+    await press(() => button('Lancer'))
     expect(text()).toContain('L’action n’a pas pu être confirmée')
     await vi.advanceTimersByTimeAsync(16000)
     expect(s.calls('cbList').length).toBeGreaterThan(before)
-    byLabel('Descendre', view().querySelectorAll('ol.queue li')[0]).click()
-    await flush()
+    await press(() => byLabel('Descendre Client 1'))
     expect(text()).toContain('La file a changé')
   })
 
@@ -1705,11 +1697,138 @@ describe('callbacks L3e — her queue', () => {
     const running = [att({ launched: true })]
     await open({ me: ME, cbList: () => json(200, { available: true, running: true, attempts: running }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
     await vi.advanceTimersByTimeAsync(600)
-    button('Ajouter à ma file', items()[1]).click()
-    await flush()
+    await press(() => button('Ajouter à ma file', items()[1]))
     expect(text()).toContain('Ma file (2) — en cours')
     await openQueue()
     expect(queueRows()).toEqual(['Client 1', 'Client 2'])
     expect(button('Lancer')).toBeUndefined()
+  })
+
+  // --- review r1 (panel, 2026-12-13) ---
+  const actionBar = () => [...view().children].filter((e) => e.matches('div.actions')).at(-1)
+
+  it('r1 #1: a double click on « Suspendre » whose 200 lands between the clicks never relaunches (the new button is not armed)', async () => {
+    const running = [att({ attemptId: 'att-2', threadId: 'thr-2', launched: true, position: 2 })]
+    const { s } = await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: true, attempts: running }),
+      cbOp: () => json(200, { changed: 1 }) })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(600)
+    const spot = [...actionBar().querySelectorAll('button')].findIndex((b) => b.textContent === 'Suspendre')
+    actionBar().querySelectorAll('button')[spot].click()
+    await flush()
+    const under = actionBar().querySelectorAll('button')[spot]
+    expect(under.textContent).toBe('Lancer')
+    under.click() // the second click of the double click
+    await flush()
+    expect(s.calls('cbOp').map(([u]) => new URL(u).pathname)).toEqual(['/api/callbacks/suspend'])
+    await vi.advanceTimersByTimeAsync(600)
+    button('Lancer').click() // a deliberate click, later, goes through
+    await flush()
+    expect(s.calls('cbOp').map(([u]) => new URL(u).pathname)).toEqual(['/api/callbacks/suspend', '/api/callbacks/launch'])
+  })
+
+  it('r1 #1: « Annuler » names the client it withdrew', async () => {
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: false, attempts: paused.slice(0, 2) }),
+      cbDel: () => new Response(null, { status: 204 }) })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(600)
+    button('Annuler', view().querySelectorAll('ol.queue li')[1]).click()
+    await flush()
+    expect(text()).toContain('Rappel de Client 2 retiré de votre file.')
+  })
+
+  it('r1 #2: a read that already shows the move, applied before its 200, is not swapped a second time', async () => {
+    const before = [att(), att({ attemptId: 'att-2', threadId: 'thr-2', position: 2 }), att({ attemptId: 'att-3', threadId: 'thr-3', position: 3 })]
+    const after = [att({ position: 2 }), att({ attemptId: 'att-2', threadId: 'thr-2', position: 1 }), att({ attemptId: 'att-3', threadId: 'thr-3', position: 3 })]
+    let moved = false
+    let release
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: false, attempts: moved ? after : before }),
+      cbMove: () => { moved = true; return new Promise((r) => { release = () => r(json(200, { moved: true })) }) } })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(59000)
+    byLabel('Descendre Client 1').click()
+    await vi.advanceTimersByTimeAsync(1500) // the scheduled read completes with the moved order
+    release()
+    await flush()
+    await vi.advanceTimersByTimeAsync(16000)
+    expect(queueRows()).toEqual(['Client 2', 'Client 1', 'Client 3'])
+  })
+
+  it('r1 #3: an add reads the queue again (the server, not a minute-old « running », says whether it is launched)', async () => {
+    let attempts = [att({ state: 'in_call', launched: true })]
+    const { s } = await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: attempts.some((a) => a.launched && a.state !== 'closed'), attempts }),
+      cbAdd: () => {
+        attempts = [att({ state: 'closed', outcome: 'reached', endedAt: 1765400100, launched: true }),
+          att({ attemptId: 'att-7', threadId: 'thr-2', launched: false, position: 2 })]
+        return json(201, { attemptId: 'att-7' })
+      } })
+    await vi.advanceTimersByTimeAsync(600)
+    const reads = s.calls('cbList').length
+    button('Ajouter à ma file', items()[1]).click()
+    await flush()
+    await vi.advanceTimersByTimeAsync(16000)
+    expect(s.calls('cbList').length).toBeGreaterThan(reads)
+    expect(text()).toContain('Ma file (1) — en pause')
+  })
+
+  it('r1 #4: the « Vider la file » question is dropped when the queue empties by itself; it never comes back unasked', async () => {
+    let attempts = [att({ attemptId: 'att-2', threadId: 'thr-2', launched: true, position: 2 })]
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: true, attempts }) })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(600)
+    button('Vider la file').click()
+    await flush()
+    attempts = [att({ attemptId: 'att-2', threadId: 'thr-2', state: 'dialing', launched: true, position: 2 })]
+    await vi.advanceTimersByTimeAsync(61000)
+    attempts = [att({ attemptId: 'att-2', threadId: 'thr-2', launched: false, position: 2 })]
+    await vi.advanceTimersByTimeAsync(61000)
+    expect(queueRows()).toEqual(['Client 2'])
+    expect(view().querySelector('.confirm')).toBeNull()
+  })
+
+  it('r1 #5: with no call in progress, the texts never speak of one; a paused queue with nothing ready does not say « lancez-la »', async () => {
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: true, attempts: [att({ launched: true })] }),
+      cbOp: () => json(200, { changed: 1 }) })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(600)
+    button('Vider la file').click()
+    await flush()
+    expect(text()).toContain('Retirer l’appel à venir de votre file ?')
+    expect(text()).not.toContain('L’appel en cours continue.')
+    expect(document.activeElement?.textContent).toBe('Non') // the safe answer has the focus
+    button('Non').click()
+    await vi.advanceTimersByTimeAsync(600)
+    button('Suspendre').click()
+    await flush()
+    expect(text()).toContain('File suspendue : les appels attendent.')
+    expect(text()).not.toContain('l’appel en cours se termine')
+  })
+
+  it('r1 #5: a suspended call in progress with nothing to come: « File en pause : aucun appel à lancer. », no « Lancer »', async () => {
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: false, attempts: [att({ state: 'in_call', launched: false })] }) })
+    await openQueue()
+    expect(text()).toContain('File en pause : aucun appel à lancer.')
+    expect(text()).not.toContain('lancez-la')
+    expect(button('Lancer')).toBeUndefined()
+  })
+
+  it('r1 #6 #7: a nameless client is « Client sans nom »; ↑ / ↓ / « Annuler » name their client for a screen reader', async () => {
+    await open({ me: ME, list: () => json(200, page([item(1, { callbackNumber: true, displayName: ' ' }), item(2, { callbackNumber: true })])),
+      cbList: () => json(200, { available: true, running: false, attempts: paused.slice(0, 2) }) })
+    await openQueue()
+    expect(queueRows()).toEqual(['Client sans nom', 'Client 2'])
+    expect(byLabel('Monter Client 2')).toBeTruthy()
+    expect(byLabel('Descendre Client sans nom')).toBeTruthy()
+    expect(byLabel('Annuler Client 2')).toBeTruthy()
+  })
+
+  it('r1 #8: a refused move says the server\'s sentence', async () => {
+    await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: false, attempts: paused.slice(0, 2) }),
+      cbMove: () => json(402, { error: 'Abonnement inactif', code: 'subscription_inactive' }) })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(600)
+    byLabel('Descendre Client 1').click()
+    await flush()
+    expect(text()).toContain('Abonnement inactif')
   })
 })

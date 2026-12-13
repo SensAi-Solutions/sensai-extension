@@ -23,7 +23,7 @@ registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
   <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
-  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">7caffb4c56fa9560f9a8cc940517854037b5bbd78f8cbb0d57d518e96cdc6754 (version 0.4.0)</span>.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">26db1830a9f3824ac581a66ed7448fb130dc8dd54eb0e9e09d04e7744501df82 (version 0.4.0)</span>.</li>
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
@@ -65,7 +65,7 @@ déconnectez-vous en partant.</p>
 <ul>
   <li>Quand les rappels sont activés pour votre agent, chaque client de la liste dont la demande porte un numéro de téléphone donné ou confirmé par le client a un bouton « Ajouter à ma file ». Sinon, le panneau indique « pas de numéro ». Si les rappels ne sont pas activés, le panneau le dit une fois, en haut de la liste.</li>
   <li>Seuls les numéros de l’Union européenne, de Norvège, d’Islande et du Liechtenstein peuvent être appelés, et pas les numéros en 08 : pour un autre numéro, l’ajout est refusé avec sa raison.</li>
-  <li>Préparez d’abord votre file : « Ajouter à ma file » sur chaque client à rappeler. Rien ne part encore. « Ma file (n) », en haut de la liste, ouvre votre file : les clients dans l’ordre où ils seront appelés.</li>
+  <li>Préparez d’abord votre file : « Ajouter à ma file » sur chaque client à rappeler. Tant que la file n’est pas lancée, rien ne part. « Ma file (n) », en haut de la liste, ouvre votre file : les clients dans l’ordre où ils seront appelés.</li>
   <li>« Lancer » démarre la file. L’agent Sens&nbsp;Ai appelle vos clients l’un après l’autre : il se présente, vérifie qu’il parle bien à la personne qui a contacté l’établissement, lui dit que vous le rappellerez dès que possible et lui propose de commencer tout de suite à compléter sa demande. Les appels partent entre 9&nbsp;h et 21&nbsp;h (heure de l’établissement) : une file lancée le soir part le lendemain à 9&nbsp;h. Suspendez votre file en fin de journée si vous ne voulez pas d’appel en votre absence.</li>
   <li>Un client ajouté pendant que la file tourne part après les autres. « Suspendre » met en pause les appels qui ne sont pas encore partis ; « Lancer » les reprend.</li>
   <li>Dans votre file, ↑ et ↓ changent l’ordre des appels à venir, « Annuler » retire un appel, « Vider la file » retire tous les appels à venir (une confirmation vous est demandée). L’appel en cours ne peut être ni suspendu ni annulé : il va jusqu’au bout.</li>

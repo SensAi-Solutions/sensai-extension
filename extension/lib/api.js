@@ -227,7 +227,9 @@ export const queueCommand = (f, token, op, botId) => guard(async () => {
   if (status === 200 && Number.isSafeInteger(data?.changed)) return { kind: 'ok', changed: data.changed }
   if (status === 401) return { kind: 'expired' }
   if (status === 429) return { kind: 'rate' }
-  if ([400, 402, 403, 404, 409].includes(status)) return { kind: 'refused', message: sentence(data) }
+  // a 404 without the relay's code is a gateway without the route (« Not found »): never shown (review r1 #8)
+  if (status === 404) return { kind: 'refused', message: typeof data?.code === 'string' ? sentence(data) : null }
+  if ([400, 402, 403, 409].includes(status)) return { kind: 'refused', message: sentence(data) }
   return { kind: 'error' }
 })
 
@@ -239,6 +241,7 @@ export const moveCallback = (f, token, attemptId, direction) => guard(async () =
   if (status === 401) return { kind: 'expired' }
   if (status === 404) return { kind: 'gone' }
   if (status === 429) return { kind: 'rate' }
+  if ([400, 402, 403, 409].includes(status)) return { kind: 'refused', message: sentence(data) } // review r1 #8
   return { kind: 'error' }
 })
 

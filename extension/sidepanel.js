@@ -341,8 +341,12 @@ function openQueue() {
   arm()
 }
 
-/** A call's client, from the list « À traiter » (by thread); a client beyond the loaded page is « Client ». */
-const nameOf = (a) => list?.items.find((i) => i.threadId === a.threadId)?.displayName?.trim() || T.client
+/** A call's client, from the list « À traiter » (by thread): a nameless one is « Client sans nom », as in the list; a client
+ *  beyond the loaded page is « Client ». */
+function nameOf(a) {
+  const it = list?.items.find((i) => i.threadId === a.threadId)
+  return it ? it.displayName?.trim() || T.noName : T.client
+}
 
 function renderQueue() {
   listStatus = null
@@ -351,36 +355,44 @@ function renderQueue() {
   const c = cbFor(list && list.ctx === ctx ? list : null)
   if (!c || !c.available) return render(el('h2', { text: T.queueTitle }), status, backButton())
   const q = myQueue(c.attempts)
+  if (!q.queued.length) clearAsk = false // a question about calls that are gone never comes back by itself (review r1 #4)
+  // each render re-arms its buttons: a double click, or a click aimed at a row the re-render moved, lands on nothing (r1 #1)
+  const armedAt = Date.now() + CALLBACK_CLICK_ARM_MS
   const btn = (text, cls, onClick, o = {}) => {
     const b = el('button', { type: 'button', class: cls, text, ...(o.label ? { 'aria-label': o.label, title: o.label } : {}) })
     if (cbBusy || o.off) b.disabled = true
-    b.addEventListener('click', onClick)
+    b.addEventListener('click', () => { if (Date.now() >= armedAt) onClick() })
     return b
   }
   const nodes = [el('h2', { text: T.queueTitle }), status]
   if (!q.live && !q.queued.length) nodes.push(el('p', { class: 'muted', text: T.queueEmpty }))
-  else nodes.push(el('p', { class: 'meta', text: c.running ? T.queueRunning : T.queuePaused }))
+  else nodes.push(el('p', { class: 'meta', text: c.running ? T.queueRunning : q.ready ? T.queuePaused : T.queueStopped }))
   if (q.live) nodes.push(el('p', { class: 'live', text: T.queueInCall(nameOf(q.live)) })) // never a button: it cannot be stopped
   if (q.queued.length) {
-    nodes.push(el('ol', { class: 'items queue' }, ...q.queued.map((a, i) => el('li', { class: 'item' },
-      el('div', { class: 'name', text: nameOf(a) }),
-      el('div', { class: 'actions' },
-        btn('↑', 'secondary', () => { void move(a.attemptId, 'up') }, { label: T.moveUp, off: i === 0 }),
-        btn('↓', 'secondary', () => { void move(a.attemptId, 'down') }, { label: T.moveDown, off: i === q.queued.length - 1 }),
-        btn(T.cancelCall, 'secondary', () => { void withdraw(a.attemptId) }))))))
+    nodes.push(el('ol', { class: 'items queue' }, ...q.queued.map((a, i) => {
+      const name = nameOf(a)
+      return el('li', { class: 'item' },
+        el('div', { class: 'name', text: name }),
+        el('div', { class: 'actions' },
+          btn('↑', 'secondary', () => { void move(a.attemptId, 'up') }, { label: T.moveUp(name), off: i === 0 }),
+          btn('↓', 'secondary', () => { void move(a.attemptId, 'down') }, { label: T.moveDown(name), off: i === q.queued.length - 1 }),
+          btn(T.cancelCall, 'secondary', () => { void withdraw(a.attemptId) }, { label: T.cancelCallOf(name) })))
+    })))
   }
   const actions = []
   if (q.ready > 0) actions.push(btn(T.launch, 'primary', () => { void command('launch') }))
   if (c.running) actions.push(btn(T.suspend, 'secondary', () => { void command('suspend') }))
   if (q.queued.length && !clearAsk) actions.push(btn(T.clearQueue, 'danger', () => { clearAsk = true; renderQueue() }))
   if (actions.length) nodes.push(el('div', { class: 'actions' }, ...actions))
+  let no = null
   if (clearAsk && q.queued.length) {
-    nodes.push(el('div', { class: 'confirm' }, el('p', { text: T.clearConfirm(q.queued.length) }), el('div', { class: 'actions' },
-      btn(T.clearYes, 'danger', () => { clearAsk = false; void command('clear') }),
-      btn(T.clearNo, 'secondary', () => { clearAsk = false; renderQueue() }))))
+    no = btn(T.clearNo, 'secondary', () => { clearAsk = false; renderQueue() })
+    nodes.push(el('div', { class: 'confirm' }, el('p', { text: T.clearConfirm(q.queued.length, q.live !== null) }), el('div', { class: 'actions' },
+      btn(T.clearYes, 'danger', () => { clearAsk = false; void command('clear') }), no)))
   }
   nodes.push(backButton())
   render(...nodes)
+  no?.focus() // the safe answer has the focus, as in the resolve confirmation
 }
 
 /** The server's « running » rule on the attempts as shown: a launched open callback of hers. */
@@ -392,6 +404,7 @@ async function command(op) {
   if (cbBusy || !cb || mode !== 'queue') return
   const t = session.listTicket()
   const botId = cb.botId
+  const live = myQueue(cb.attempts).live !== null
   cbBusy = true
   renderQueue()
   let r
@@ -409,7 +422,7 @@ async function command(op) {
       }
       cb.running = runningOf(cb.attempts)
     }
-    cbOutcome(op === 'launch' ? T.launched : op === 'suspend' ? T.suspended : T.cleared, 'ok')
+    cbOutcome(op === 'launch' ? T.launched : op === 'suspend' ? T.suspended(live) : T.cleared, 'ok')
   } else {
     cbOutcome(r.kind === 'rate' ? T.callbackRate : r.kind === 'refused' ? (r.message || T.queueFailed) : T.queueUnknown, 'error')
   }
@@ -422,6 +435,7 @@ async function move(attemptId, direction) {
   if (cbBusy || !cb || mode !== 'queue') return
   const t = session.listTicket()
   const botId = cb.botId
+  const shown = cb // the swap is relative: only on the attempts it was asked on (review r1 #2)
   cbBusy = true
   renderQueue()
   let r
@@ -429,14 +443,16 @@ async function move(attemptId, direction) {
   if (!session.isListCurrent(t)) return refreshList()
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
-  if (r.kind === 'ok' && r.moved && cb?.botId === botId) {
+  if (r.kind === 'ok' && r.moved && cb !== shown) requestRead('refresh') // a read came in meanwhile: it may already show the move
+  else if (r.kind === 'ok' && r.moved && cb?.botId === botId) {
     const q = myQueue(cb.attempts).queued
     const i = q.findIndex((a) => a.attemptId === attemptId)
     const j = direction === 'up' ? i - 1 : i + 1
     if (i >= 0 && q[j] && q[i].position !== null && q[j].position !== null) [q[i].position, q[j].position] = [q[j].position, q[i].position]
     else requestRead('refresh')
   } else if (r.kind !== 'ok' || !r.moved) {
-    cbOutcome(r.kind === 'ok' ? T.moveRaced : r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate : T.queueUnknown, 'error')
+    cbOutcome(r.kind === 'ok' ? T.moveRaced : r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate
+      : r.kind === 'refused' ? (r.message || T.queueFailed) : T.queueUnknown, 'error')
     if (r.kind !== 'rate') requestRead('refresh')
   }
   refreshList()
@@ -535,6 +551,8 @@ async function callBack(it) {
     }
     // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4)
     cbOutcome(T.callbackAdded(it.displayName?.trim() || T.noName), 'ok')
+    // launched or ready is the server's call (its queue may have stopped since the last read): the read says (L3e r1 #3)
+    requestRead('refresh')
   } else if (r.kind === 'refused') {
     cbOutcome(r.message || T.callbackFailed, 'error')
     requestRead('refresh')
@@ -551,6 +569,8 @@ async function callBack(it) {
 async function withdraw(attemptId) {
   if (cbBusy || editingName || !reads()) return
   const t = session.listTicket()
+  const asked = cb?.attempts.find((x) => x.attemptId === attemptId)
+  const name = asked ? nameOf(asked) : T.client // the client named: a click on a row that moved is seen (L3e r1 #1)
   cbBusy = true
   refreshList()
   let r
@@ -562,7 +582,7 @@ async function withdraw(attemptId) {
     // the attempt as shown NOW: a read may have replaced the list while the DELETE waited (Codex r1 #5)
     const a = cb?.attempts.find((x) => x.attemptId === attemptId)
     if (a) { a.state = 'cancelled'; a.closeReason = 'withdrawn' }
-    cbOutcome(T.callbackWithdrawn, 'ok')
+    cbOutcome(T.callbackWithdrawn(name), 'ok')
   } else {
     cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate : T.network, 'error')
     if (r.kind !== 'rate') requestRead('refresh')

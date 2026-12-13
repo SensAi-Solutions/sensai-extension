@@ -293,7 +293,9 @@ describe('callbacks', () => {
       expect(s.calls[0].url).toBe(`${API}/api/callbacks/${op}`)
       expect(JSON.parse(s.calls[0].init.body)).toEqual({ botId: 'bot-1' })
     }
-    expect(await queueCommand(server([404, { error: 'Agent introuvable' }]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'refused', message: 'Agent introuvable' })
+    expect(await queueCommand(server([404, { error: 'Agent introuvable', code: 'out_of_scope' }]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'refused', message: 'Agent introuvable' })
+    // review r1 #8: a gateway without the route (« Not found », no code) is never shown in English
+    expect(await queueCommand(server([404, { error: 'Not found' }]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'refused', message: null })
     expect(await queueCommand(server([200, {}]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'error' })
     expect(await queueCommand(server([429, {}]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'rate' })
     expect(await queueCommand(server([401, {}]).f, 'jwt', 'launch', 'bot-1')).toEqual({ kind: 'expired' })
@@ -305,6 +307,8 @@ describe('callbacks', () => {
     expect(s.calls[0].url).toBe(`${API}/api/callbacks/att-1/move`)
     expect(JSON.parse(s.calls[0].init.body)).toEqual({ direction: 'up' })
     expect(await moveCallback(server([404, {}]).f, 'jwt', 'att-1', 'down')).toEqual({ kind: 'gone' })
+    // review r1 #8: a clear refusal keeps the server's sentence
+    for (const st of [400, 402, 403, 409]) expect(await moveCallback(server([st, { error: 'Refus', code: 'x' }]).f, 'jwt', 'att-1', 'up')).toEqual({ kind: 'refused', message: 'Refus' })
     expect(await moveCallback(server().f, 'jwt', 'att-1', 'left')).toEqual({ kind: 'error' })
     expect(await moveCallback(server().f, 'jwt', '../x', 'up')).toEqual({ kind: 'error' })
   })
