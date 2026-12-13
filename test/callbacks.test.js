@@ -42,14 +42,23 @@ describe('attempts', () => {
     expect(['queued', 'dialing', 'in_call', 'ended'].map((state) => isOpen(a({ state })))).toEqual([true, true, true, true])
     expect(['closed', 'cancelled', 'expired'].map((state) => isOpen(a({ state })))).toEqual([false, false, false])
   })
-  it('myQueue counts her own queued and in-progress callbacks only', () => {
-    const list = [a({}), a({ state: 'queued', mine: false }), a({ state: 'dialing' }), a({ state: 'in_call', mine: false }), a({ state: 'closed' })]
-    expect(myQueue(list)).toEqual({ queued: 1, inProgress: 1 })
+  it('L3e myQueue: her live call, her queued callbacks in the queue\'s order (position, then as listed), how many are ready', () => {
+    const list = [a({ attemptId: 'q2', position: 2, launched: false }), a({ state: 'queued', mine: false, position: 1 }), a({ attemptId: 'live', state: 'dialing' }),
+      a({ state: 'in_call', mine: false }), a({ state: 'closed' }), a({ attemptId: 'q1', position: 1, launched: true }), a({ attemptId: 'qn', position: null, launched: false })]
+    const q = myQueue(list)
+    expect(q.live.attemptId).toBe('live')
+    expect(q.queued.map((x) => x.attemptId)).toEqual(['q1', 'q2', 'qn'])
+    expect(q.ready).toBe(2)
+    expect(myQueue([])).toEqual({ live: null, queued: [], ready: 0 })
   })
   it('attemptLine: queued, in progress, the outcome with its time, voicemail, not placed, withdrawn says nothing', () => {
     const at = (h, m) => Math.floor(new Date(2026, 11, 13, h, m).getTime() / 1000)
     const now = new Date(2026, 11, 13, 18, 0).getTime()
-    expect(attemptLine(a({}), now)).toBe('En file')
+    expect(attemptLine(a({}), now)).toBe('Dans ma file')
+    expect(attemptLine(a({ mine: false }), now)).toBe('Dans la file d’une collègue')
+    // L3e option A: the person asked for someone during the callback
+    expect(attemptLine(a({ state: 'closed', outcome: 'reached', closeReason: 'wants_human', endedAt: at(10, 42) }), now))
+      .toBe('Rappelé à 10:42 : Joint — souhaite vous parler')
     expect(attemptLine(a({ state: 'in_call' }), now)).toBe('Appel en cours')
     expect(attemptLine(a({ state: 'ended', outcome: 'reached', endedAt: at(10, 42) }), now)).toBe('Rappelé à 10:42 : Joint')
     expect(attemptLine(a({ state: 'closed', outcome: 'no_answer', closeReason: 'voicemail', endedAt: at(9, 5) }), now)).toBe('Rappelé à 09:05 : Messagerie')

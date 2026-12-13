@@ -186,16 +186,19 @@ export const callbacks = (f, token, botId) => guard(async () => {
       attemptId: a.attemptId, threadId: isId(a.threadId) ? a.threadId : null, state: a.state,
       outcome: OUTCOMES.has(a.outcome) ? a.outcome : null, endedAt: Number.isFinite(a.endedAt) ? a.endedAt : null,
       mine: a.mine === true, closeReason: typeof a.closeReason === 'string' ? a.closeReason.slice(0, 32) : null,
+      // L3e: an older server sends neither — every row was launched at once there
+      launched: a.launched !== false, position: Number.isSafeInteger(a.position) ? a.position : null,
     })
   }
   const reason = data.available ? null : OFF_REASONS.has(data.reason) ? data.reason : 'other'
-  return { kind: 'ok', available: data.available, reason, attempts }
+  return { kind: 'ok', available: data.available, reason, attempts, running: data.running === true }
 })
 
-/** « Rappeler »: queues a callback of the request. A refusal wrote nothing; any other failure may have (unknown). */
+/** « Ajouter à ma file » (L3e: `prepare` — launched only while her queue runs). A refusal wrote nothing; any other failure may
+ *  have (unknown). */
 export const enqueueCallback = (f, token, botId, requestKey) => guard(async () => {
   if (!isId(botId) || typeof requestKey !== 'string' || !REQUEST_KEY.test(requestKey)) return { kind: 'error' }
-  const { status, data } = await call(f, '/api/callbacks', { method: 'POST', token, body: { botId, requestKey } })
+  const { status, data } = await call(f, '/api/callbacks', { method: 'POST', token, body: { botId, requestKey, prepare: true } })
   if (status === 201 && isId(data?.attemptId)) return { kind: 'ok', attemptId: data.attemptId }
   if (status === 401) return { kind: 'expired' }
   if (status === 429) return { kind: 'rate' }
@@ -208,6 +211,31 @@ export const cancelCallback = (f, token, attemptId) => guard(async () => {
   if (!isId(attemptId)) return { kind: 'error' }
   const { status } = await call(f, `/api/callbacks/${attemptId}`, { method: 'DELETE', token })
   if (status === 204) return { kind: 'ok' }
+  if (status === 401) return { kind: 'expired' }
+  if (status === 404) return { kind: 'gone' }
+  if (status === 429) return { kind: 'rate' }
+  return { kind: 'error' }
+})
+
+const QUEUE_OPS = new Set(['launch', 'suspend', 'clear'])
+
+/** L3e « Lancer » / « Suspendre » / « Vider la file » on her queue of the agent: `{changed}`. A refusal wrote nothing; any
+ *  other failure may have (unknown). */
+export const queueCommand = (f, token, op, botId) => guard(async () => {
+  if (!QUEUE_OPS.has(op) || !isId(botId)) return { kind: 'error' }
+  const { status, data } = await call(f, `/api/callbacks/${op}`, { method: 'POST', token, body: { botId } })
+  if (status === 200 && Number.isSafeInteger(data?.changed)) return { kind: 'ok', changed: data.changed }
+  if (status === 401) return { kind: 'expired' }
+  if (status === 429) return { kind: 'rate' }
+  if ([400, 402, 403, 404, 409].includes(status)) return { kind: 'refused', message: sentence(data) }
+  return { kind: 'error' }
+})
+
+/** L3e « ↑ / ↓ »: `{moved}` (false = at an end, or the queue changed); 404 = no longer her queued row. */
+export const moveCallback = (f, token, attemptId, direction) => guard(async () => {
+  if (!isId(attemptId) || (direction !== 'up' && direction !== 'down')) return { kind: 'error' }
+  const { status, data } = await call(f, `/api/callbacks/${attemptId}/move`, { method: 'POST', token, body: { direction } })
+  if (status === 200 && typeof data?.moved === 'boolean') return { kind: 'ok', moved: data.moved }
   if (status === 401) return { kind: 'expired' }
   if (status === 404) return { kind: 'gone' }
   if (status === 429) return { kind: 'rate' }
