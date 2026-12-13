@@ -1313,6 +1313,8 @@ describe('callbacks L3d', () => {
   const CB = (attempts = [], o = {}) => () => json(200, { available: true, attempts, ...o })
   const LIST = () => json(200, page([item(1, { callbackNumber: true }), item(2)]))
   const li = (n) => items().find((x) => x.querySelector('.name').textContent === `Client ${n}`)
+  /** A deliberate click: past the 0.5 s after a render during which « Rappeler » ignores clicks (Codex r1 #1). */
+  const press = async (b) => { await vi.advanceTimersByTimeAsync(600); b.click() }
   const text = () => view().textContent
 
   it('available: « Rappeler » on a request with a number, « pas de numéro » otherwise, the name the call says', async () => {
@@ -1334,7 +1336,7 @@ describe('callbacks L3d', () => {
 
   it('« Rappeler » queues the request: POST {botId, requestKey}, « En file » with « Retirer », her queue counted', async () => {
     const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
-    button('Rappeler', li(1)).click()
+    await press(button('Rappeler', li(1)))
     await flush()
     expect(s.calls('cbAdd').map(([, init]) => JSON.parse(init.body))).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1' }])
     expect(li(1).textContent).toContain('En file')
@@ -1346,7 +1348,7 @@ describe('callbacks L3d', () => {
 
   it('a refusal shows the server sentence and queues nothing', async () => {
     await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(422, { error: 'Ce numéro a atteint sa limite de rappels pour aujourd’hui', code: 'client_cap' }) })
-    button('Rappeler', li(1)).click()
+    await press(button('Rappeler', li(1)))
     await flush()
     expect(text()).toContain('Ce numéro a atteint sa limite de rappels pour aujourd’hui')
     expect(li(1).textContent).not.toContain('En file')
@@ -1355,7 +1357,7 @@ describe('callbacks L3d', () => {
 
   it('an unknown outcome (503) says so and asks the list again — never a second POST by itself', async () => {
     const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(503, {}) })
-    button('Rappeler', li(1)).click()
+    await press(button('Rappeler', li(1)))
     await flush()
     expect(text()).toContain('L’ajout du rappel n’a pas pu être confirmé')
     await vi.advanceTimersByTimeAsync(16000)
@@ -1377,13 +1379,13 @@ describe('callbacks L3d', () => {
 
   it('« Retirer » withdraws it (DELETE) and « Rappeler » is back; a 404 says the call may have left', async () => {
     const { s } = await open({ me: ME(), cbList: CB([att()]), list: LIST, cbDel: () => new Response(null, { status: 204 }) })
-    button('Retirer', li(1)).click()
+    await press(button('Retirer', li(1)))
     await flush()
     expect(s.calls('cbDel')[0][0]).toContain('/api/callbacks/att-1')
     expect(text()).toContain('Rappel retiré de votre file.')
     expect(button('Rappeler', li(1))).toBeTruthy()
     const second = await open({ me: ME(), cbList: CB([att()]), list: LIST, cbDel: () => json(404, {}) })
-    button('Retirer', li(1)).click()
+    await press(button('Retirer', li(1)))
     await flush()
     expect(view().textContent).toContain('Ce rappel n’est plus en file')
     expect(second.s.calls('cbDel').length).toBe(1)
@@ -1405,7 +1407,7 @@ describe('callbacks L3d', () => {
     })
     await vi.advanceTimersByTimeAsync(60000) // the scheduled read starts and waits on its callbacks part
     expect(s.calls('cbList').length).toBe(2)
-    button('Rappeler', li(1)).click()
+    await press(button('Rappeler', li(1)))
     await flush()
     release()
     await flush()
@@ -1463,14 +1465,15 @@ describe('callbacks L3d', () => {
     expect(button('Rappeler', li(1))).toBeTruthy()
   })
 
-  it('review r1 #1: with the form open, « Rappeler » still says what happened', async () => {
-    await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(409, { error: 'Ce rappel est déjà en file d’attente', code: 'already_queued' }) })
+  it('Codex r1 #3: while the name is edited, « Rappeler » and « Retirer » are off (editing and calling one after the other)', async () => {
+    const { s: srv } = await open({ me: ME(), cbList: CB([att({ threadId: 'thr-2', requestKey: 'conv-2/1' })]), list: () => json(200, page([item(1, { callbackNumber: true }), item(2)])), cbAdd: () => json(201, { attemptId: 'att-7' }) })
     button('modifier').click()
     await flush()
-    button('Rappeler', li(1)).click()
+    expect(button('Rappeler', li(1)).disabled).toBe(true)
+    expect(button('Retirer', li(2)).disabled).toBe(true)
+    await press(button('Rappeler', li(1)))
     await flush()
-    expect(view().querySelector('[role=status]').textContent).toContain('Ce rappel est déjà en file d’attente')
-    expect(view().querySelector('form')).not.toBeNull()
+    expect(srv.calls('cbAdd')).toHaveLength(0)
   })
 
   it('review r1 #3: a failed /me read is asked again at the next callbacks read', async () => {
@@ -1484,8 +1487,95 @@ describe('callbacks L3d', () => {
 
   it('review r1 #6: a 429 on « Rappeler » speaks of callbacks, not searches', async () => {
     await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(429, {}) })
-    button('Rappeler', li(1)).click()
+    await press(button('Rappeler', li(1)))
     await flush()
     expect(text()).toContain('Trop de demandes de rappel, patientez une minute.')
+  })
+
+  it('Codex r1 #1: a click in the 0.5 s after a render is ignored (a row the list moved under the cursor)', async () => {
+    const { s: srv } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await vi.advanceTimersByTimeAsync(60000) // the scheduled read draws the rows again, just now
+    button('Rappeler', li(1)).click() // at once, on the redrawn row
+    await flush()
+    expect(srv.calls('cbAdd')).toHaveLength(0)
+    await press(button('Rappeler', li(1)))
+    await flush()
+    expect(srv.calls('cbAdd')).toHaveLength(1)
+  })
+
+  it('Codex r1 #2: two of her queued callbacks on one (merged) thread each get « Retirer »', async () => {
+    const attempts = [att({ attemptId: 'att-1', mine: false }), att({ attemptId: 'att-2', requestKey: 'conv-9/1' }), att({ attemptId: 'att-3', requestKey: 'conv-8/1' })]
+    await open({ me: ME(), cbList: CB(attempts), list: LIST })
+    expect([...li(1).querySelectorAll('button')].filter((b) => b.textContent === 'Retirer')).toHaveLength(2)
+  })
+
+  it('Codex r1 #4 / #5 (name): an uncertain save reads /me again; a second save waits for the first', async () => {
+    let resolveFirst
+    let n = 0
+    const { s: srv } = await open({
+      me: () => json(200, { user: { firstName: 'Anne', callbackName: n >= 2 ? 'Emma' : null } }), cbList: CB(), list: LIST,
+      meWrite: () => (++n === 1 ? new Promise((r) => { resolveFirst = () => r(json(503, {})) }) : json(200, { ok: true })),
+    })
+    button('modifier').click()
+    await flush()
+    view().querySelector('form input').value = 'Marie'
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    button('Annuler').click()
+    await flush()
+    button('modifier').click()
+    await flush()
+    expect(view().querySelector('form button[type=submit]').disabled).toBe(true) // the first save is still pending
+    view().querySelector('form input').value = 'Emma'
+    view().querySelector('form').dispatchEvent(new Event('submit', { cancelable: true })) // Enter in the field
+    await flush()
+    expect(srv.calls('meWrite')).toHaveLength(1)
+    resolveFirst()
+    await flush()
+    expect(srv.calls('me')).toHaveLength(2) // uncertain ⇒ /me read again
+  })
+
+  it('Codex r1 #5 (queue): a withdrawal acknowledged after a read replaced the list updates the attempt shown', async () => {
+    let releaseDel
+    let reads = 0
+    const { s: srv } = await open({
+      me: ME(), list: LIST, cbList: () => { reads++; return json(200, { available: true, attempts: [att()] }) },
+      cbDel: () => new Promise((r) => { releaseDel = () => r(new Response(null, { status: 204 })) }),
+    })
+    await vi.advanceTimersByTimeAsync(54000)
+    await press(button('Retirer', li(1))) // the DELETE leaves ~5 s before the scheduled read (within its own 10 s)
+    await vi.advanceTimersByTimeAsync(5500) // the scheduled read (60 s) completes while the DELETE waits: a new attempts list
+    expect(reads).toBe(2)
+    releaseDel()
+    await flush()
+    expect(li(1).textContent).not.toContain('En file')
+    expect(button('Rappeler', li(1))).toBeTruthy()
+    expect(srv.calls('cbDel')).toHaveLength(1)
+  })
+
+  it('Codex r1 #5 (queue): a 201 for an attempt the read already shows adds no second one', async () => {
+    let releaseAdd
+    let added = false
+    await open({
+      me: ME(), list: LIST,
+      cbList: () => json(200, { available: true, attempts: added ? [att({ attemptId: 'att-7' })] : [] }),
+      cbAdd: () => { added = true; return new Promise((r) => { releaseAdd = () => r(json(201, { attemptId: 'att-7' })) }) },
+    })
+    await vi.advanceTimersByTimeAsync(54000)
+    await press(button('Rappeler', li(1))) // the POST leaves ~5 s before the scheduled read (within its own 10 s)
+    await vi.advanceTimersByTimeAsync(5500) // the read sees the committed attempt before the 201 arrives
+    releaseAdd()
+    await flush()
+    expect(text()).toContain('Ma file : 1 en attente, 0 en cours')
+  })
+
+  it('Codex r1 #6: a callbacks read refused 429 says the callbacks are not refreshed and holds the manual refresh', async () => {
+    let n = 0
+    const { s: srv } = await open({ me: ME(), list: LIST, cbList: () => (++n === 1 ? json(200, { available: true, attempts: [] }) : json(429, {})) })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(text()).toContain('Rappels non actualisés')
+    button('Actualiser').click()
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(srv.calls('cbList')).toHaveLength(2)
   })
 })

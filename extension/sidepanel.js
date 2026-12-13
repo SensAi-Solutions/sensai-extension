@@ -50,7 +50,10 @@ let meSeq = 0
 let meAsked = false // read once per token, and only once a callbacks read says the button is on
 let cbBusy = false // one callback write at a time
 let cbChangedAt = -Infinity // a callback read begun before a write of this panel is not applied (the next one is)
-let editingName = false // the name form is open: background reads do not re-render the list
+let editingName = false // the name form is open: background reads do not re-render the list, callback writes are off
+let nameSaving = false // one name write at a time, across the form's closing and reopening (Codex r1)
+/** « Rappeler » ignores a click this soon after its row was drawn: a row the list moved under the cursor (Codex r1 #1). */
+const CALLBACK_CLICK_ARM_MS = 500
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag)
@@ -324,6 +327,7 @@ function nameLine() {
 function nameForm() {
   const input = el('input', { type: 'text', autocomplete: 'off', value: meInfo.callbackName ?? meInfo.firstName ?? '' })
   const save = el('button', { type: 'submit', class: 'primary', text: T.save })
+  if (nameSaving) save.disabled = true
   const cancel = el('button', { type: 'button', class: 'secondary', text: T.no })
   const err = el('p', { class: 'error', role: 'alert' })
   const form = el('form', { class: 'name-form' }, el('label', {}, T.callbackNameLabel, input), el('div', { class: 'actions' }, save, cancel), err)
@@ -332,13 +336,18 @@ function nameForm() {
     e.preventDefault()
     const n = normalizeCallbackName(input.value)
     if (!n.ok) { err.textContent = T.callbackNameInvalid; return }
+    if (nameSaving) return
+    nameSaving = true
     save.disabled = true
     const asked = token
-    const r = await setCallbackName(fetch, token, n.value)
+    let r
+    try { r = await setCallbackName(fetch, token, n.value) } finally { nameSaving = false }
     if (token !== asked) return // another account: nothing of this one is shown
     if (r.kind === 'expired') return expire()
     // the member's own name, whatever the register on screen now (review r1 #3): kept even when the form is gone
     if (r.kind === 'ok') meInfo = { ...meInfo, callbackName: n.value }
+    // an uncertain answer may have written: the name is read again (Codex r1)
+    else if (r.kind !== 'invalid') void loadMe()
     if (!form.isConnected) return refreshList()
     save.disabled = false
     if (r.kind !== 'ok') { err.textContent = r.kind === 'invalid' ? (r.message || T.callbackNameInvalid) : T.network; return }
@@ -355,17 +364,19 @@ function callbackRow(it, c) {
   const nodes = []
   const line = a ? attemptLine(a) : null
   if (line) nodes.push(el('span', { class: 'meta', text: line }))
-  if (a && a.state === 'queued' && a.mine) {
+  // each of HER queued callbacks on this thread (two requests of one client merged into it keep their own — Codex r1 #2)
+  for (const own of c.attempts.filter((x) => x.threadId === it.threadId && x.state === 'queued' && x.mine)) {
     const w = el('button', { type: 'button', class: 'secondary', text: T.withdraw })
-    if (cbBusy) w.disabled = true
-    w.addEventListener('click', () => { void withdraw(a) })
+    if (cbBusy || editingName) w.disabled = true
+    w.addEventListener('click', () => { void withdraw(own.attemptId) })
     nodes.push(w)
   }
   if (!a || !isOpen(a)) {
     if (it.callbackNumber) {
       const b = el('button', { type: 'button', class: 'secondary', text: T.callBack })
-      if (cbBusy) b.disabled = true
-      b.addEventListener('click', () => { void callBack(it) })
+      if (cbBusy || editingName) b.disabled = true
+      const armedAt = Date.now() + CALLBACK_CLICK_ARM_MS
+      b.addEventListener('click', () => { if (Date.now() >= armedAt) void callBack(it) })
       nodes.push(b)
     } else nodes.push(el('span', { class: 'meta', text: T.noNumber }))
   }
@@ -376,7 +387,7 @@ function callbackRow(it, c) {
 const cbOutcome = (text, cls) => note(text, cls, true) // in place too: the list is not re-rendered over the name form
 
 async function callBack(it) {
-  if (cbBusy || !cb || mode !== 'list') return
+  if (cbBusy || editingName || !cb || mode !== 'list') return
   const t = session.listTicket()
   const botId = cb.botId
   cbBusy = true
@@ -387,7 +398,10 @@ async function callBack(it) {
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
   if (r.kind === 'ok') {
-    if (cb?.botId === botId) cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null })
+    // upserted by id: a read that already shows it adds no second one (Codex r1 #5)
+    if (cb?.botId === botId && !cb.attempts.some((x) => x.attemptId === r.attemptId)) {
+      cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null })
+    }
     // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4)
     cbOutcome(T.callbackAdded(it.displayName?.trim() || T.noName), 'ok')
   } else if (r.kind === 'refused') {
@@ -403,19 +417,20 @@ async function callBack(it) {
   refreshList()
 }
 
-async function withdraw(a) {
-  if (cbBusy || mode !== 'list') return
+async function withdraw(attemptId) {
+  if (cbBusy || editingName || mode !== 'list') return
   const t = session.listTicket()
   cbBusy = true
   refreshList()
   let r
-  try { r = await cancelCallback(fetch, token, a.attemptId) } finally { cbBusy = false }
+  try { r = await cancelCallback(fetch, token, attemptId) } finally { cbBusy = false }
   if (!session.isListCurrent(t)) return refreshList()
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
   if (r.kind === 'ok') {
-    a.state = 'cancelled'
-    a.closeReason = 'withdrawn'
+    // the attempt as shown NOW: a read may have replaced the list while the DELETE waited (Codex r1 #5)
+    const a = cb?.attempts.find((x) => x.attemptId === attemptId)
+    if (a) { a.state = 'cancelled'; a.closeReason = 'withdrawn' }
     cbOutcome(T.callbackWithdrawn, 'ok')
   } else {
     cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate : T.network, 'error')
@@ -522,6 +537,8 @@ async function readList(kind) {
     if (r.kind !== 'ok') return listFailed(r)
     if (c?.kind === 'expired') return expire()
     if (c) applyCallbacks(c, botId, startedAt)
+    // the callbacks read failed (the list did not): said under the title; a 429 holds the reads like the list's (Codex r1 #6)
+    const cbFailed = c && c.kind !== 'ok' && c.kind !== 'forbidden' && cb?.botId === botId
     // a client resolved while this read was in flight stays gone; what this read saw is not remembered any longer
     const items = r.items.filter((i) => !(resolvedAt.get(i.threadId) >= startedAt))
     for (const [id, at] of resolvedAt) if (at < startedAt) resolvedAt.delete(id)
@@ -535,6 +552,10 @@ async function readList(kind) {
     }
     if (!listNote?.outcome) listNote = null // an outcome stays until the receptionist acts again
     if (mode === 'list' && !editingName) renderList()
+    if (cbFailed) {
+      if (c.kind === 'rate') { rateBlocked = true; wanted = null }
+      readNote(c.kind === 'rate' ? T.cbNotRefreshedRate : T.cbNotRefreshed, 'error')
+    }
   } finally {
     reading = false
     arm()

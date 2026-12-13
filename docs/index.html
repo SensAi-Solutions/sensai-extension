@@ -23,7 +23,7 @@ registre Google Sheets de votre établissement. Ce panneau, ouvert à côté du 
 <h2>1. Installer le panneau (Chrome)</h2>
 <ol>
   <li>Téléchargez le fichier <a href="sensai-registre.zip">sensai-registre.zip</a> et décompressez-le dans un dossier que vous gardez.</li>
-  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">4525d4752294de504d4cf531964cb88b7a20d7153821446789ac4e9d0674bc4f (version 0.3.0)</span>.</li>
+  <li>Empreinte SHA-256 du fichier, à comparer si votre service informatique le demande : <span class="hash" id="sha256">0a315465f1b1e6f3f480e287cb4183a8826b3f4fe23b52a49faf5df0df911188 (version 0.3.0)</span>.</li>
   <li>Ouvrez <code>chrome://extensions</code>, activez « Mode développeur » en haut à droite.</li>
   <li>Cliquez sur « Charger l’extension non empaquetée » et choisissez le dossier décompressé.</li>
   <li>Épinglez l’icône « Sens Ai — registre » dans la barre d’outils ; un clic ouvre le panneau.</li>
@@ -68,7 +68,7 @@ déconnectez-vous en partant.</p>
   <li>« Rappeler » ajoute le client à votre file. L’agent Sens&nbsp;Ai l’appelle pour vous : il se présente, vérifie qu’il parle bien à la personne qui a contacté l’établissement, lui dit que vous le rappellerez dès que possible et lui propose de commencer tout de suite à compléter sa demande. Vos rappels partent un à la fois, entre 9&nbsp;h et 21&nbsp;h (heure de l’établissement).</li>
   <li>La ligne du client montre où en est le rappel : « En file », « Appel en cours », puis par exemple « Rappelé à 10:42 : Joint » (ou « Pas de réponse », « Messagerie », « Non confirmé », « Échec », « Inconnue »). « Rappel non passé » : l’appel n’a pas pu partir (par exemple, resté en file plus de 24&nbsp;heures). Un rappel sans réponse n’est pas relancé tout seul : cliquez à nouveau sur « Rappeler ». « Ma file » compte vos rappels en attente et en cours.</li>
   <li>« Retirer » enlève votre rappel de la file tant que l’appel n’est pas parti.</li>
-  <li>« Rappels au nom de : … » montre le nom que l’agent donne au client. « modifier » le change ; laissez le champ vide pour que l’agent se présente au nom de l’établissement.</li>
+  <li>« Rappels au nom de : … » montre le nom que l’agent donne au client. « modifier » le change ; laissez le champ vide pour que l’agent se présente au nom de l’établissement. Pendant la modification, les boutons « Rappeler » et « Retirer » sont inactifs.</li>
   <li>Le résultat du rappel s’inscrit dans le registre, sur la ligne du client. Le client reste dans « À traiter » et attend votre rappel : lisez le résultat, rappelez-le ou traitez sa demande, puis résolvez-le.</li>
   <li>Si un rappel est refusé, le panneau en donne la raison (par exemple « Ce numéro a atteint sa limite de rappels pour aujourd’hui »).</li>
 </ul>

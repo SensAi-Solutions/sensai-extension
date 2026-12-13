@@ -80,6 +80,8 @@ export const T = {
   cbIssues: { reached: 'Joint', no_answer: 'Pas de réponse', voicemail: 'Messagerie', not_confirmed: 'Non confirmé', failed: 'Échec', unknown: 'Inconnue' },
   callbackAdded: (name) => `Rappel de ${name} ajouté à votre file.`,
   callbackRate: 'Trop de demandes de rappel, patientez une minute.',
+  cbNotRefreshed: 'Rappels non actualisés.',
+  cbNotRefreshedRate: 'Rappels non actualisés (trop de requêtes) : nouvel essai dans une minute.',
   callbackFailed: 'Le rappel n’a pas pu être ajouté.',
   callbackUnknown: 'L’ajout du rappel n’a pas pu être confirmé : vérifiez la liste relue avant de réessayer.',
   callbackWithdrawn: 'Rappel retiré de votre file.',
