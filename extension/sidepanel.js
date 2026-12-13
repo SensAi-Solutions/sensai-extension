@@ -122,6 +122,7 @@ async function loadMe() {
   if (mine !== meSeq) return
   if (r.kind === 'expired') return expire()
   meInfo = r.kind === 'ok' ? { firstName: r.firstName, callbackName: r.callbackName } : null
+  if (r.kind !== 'ok') meAsked = false // asked again with the next callbacks read (review r1 #3)
   refreshList()
 }
 
@@ -332,13 +333,15 @@ function nameForm() {
     const n = normalizeCallbackName(input.value)
     if (!n.ok) { err.textContent = T.callbackNameInvalid; return }
     save.disabled = true
-    const t = session.listTicket()
+    const asked = token
     const r = await setCallbackName(fetch, token, n.value)
-    if (!session.isListCurrent(t) || !form.isConnected) return
-    save.disabled = false
+    if (token !== asked) return // another account: nothing of this one is shown
     if (r.kind === 'expired') return expire()
+    // the member's own name, whatever the register on screen now (review r1 #3): kept even when the form is gone
+    if (r.kind === 'ok') meInfo = { ...meInfo, callbackName: n.value }
+    if (!form.isConnected) return refreshList()
+    save.disabled = false
     if (r.kind !== 'ok') { err.textContent = r.kind === 'invalid' ? (r.message || T.callbackNameInvalid) : T.network; return }
-    meInfo = { ...meInfo, callbackName: n.value }
     editingName = false
     renderList()
   })
@@ -370,7 +373,7 @@ function callbackRow(it, c) {
 }
 
 /** A write's outcome, kept until the receptionist acts again. */
-const cbOutcome = (text, cls) => { listNote = { text, cls, outcome: true } }
+const cbOutcome = (text, cls) => note(text, cls, true) // in place too: the list is not re-rendered over the name form
 
 async function callBack(it) {
   if (cbBusy || !cb || mode !== 'list') return
@@ -380,17 +383,18 @@ async function callBack(it) {
   refreshList()
   let r
   try { r = await enqueueCallback(fetch, token, botId, it.requestKey) } finally { cbBusy = false }
-  if (!session.isListCurrent(t)) return
+  if (!session.isListCurrent(t)) return refreshList() // its buttons were drawn disabled (review r1 #5)
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
   if (r.kind === 'ok') {
     if (cb?.botId === botId) cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null })
-    cbOutcome(T.callbackAdded, 'ok')
+    // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4)
+    cbOutcome(T.callbackAdded(it.displayName?.trim() || T.noName), 'ok')
   } else if (r.kind === 'refused') {
     cbOutcome(r.message || T.callbackFailed, 'error')
     requestRead('refresh')
   } else if (r.kind === 'rate') {
-    cbOutcome(T.tooMany, 'error')
+    cbOutcome(T.callbackRate, 'error')
   } else {
     // may have been written: the list read again says (never a second POST by itself)
     cbOutcome(T.callbackUnknown, 'error')
@@ -406,7 +410,7 @@ async function withdraw(a) {
   refreshList()
   let r
   try { r = await cancelCallback(fetch, token, a.attemptId) } finally { cbBusy = false }
-  if (!session.isListCurrent(t)) return
+  if (!session.isListCurrent(t)) return refreshList()
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
   if (r.kind === 'ok') {
@@ -414,7 +418,7 @@ async function withdraw(a) {
     a.closeReason = 'withdrawn'
     cbOutcome(T.callbackWithdrawn, 'ok')
   } else {
-    cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.tooMany : T.network, 'error')
+    cbOutcome(r.kind === 'gone' ? T.callbackGone : r.kind === 'rate' ? T.callbackRate : T.network, 'error')
     if (r.kind !== 'rate') requestRead('refresh')
   }
   refreshList()
@@ -451,6 +455,7 @@ function toList(noteArg = null, refresh = false) {
   clearTimeout(debounce)
   session.forgetRow() // « Retour » then the same row looks it up again (plan §7 n° 4)
   session.ticket() // and the detail's answers still in flight are void
+  editingName = false // a name form opened before leaving the list never comes back with it (review r1 #1)
   mode = 'list'
   confirmFrom = null
   listNote = noteArg ? { ...noteArg, outcome: true } : null

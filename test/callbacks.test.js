@@ -22,6 +22,11 @@ describe('spokenName — who the call says it comes from', () => {
     expect(spokenName({ callbackName: null, firstName: 'Anne 2' })).toBe(null)
     expect(spokenName({ callbackName: null, firstName: null })).toBe(null)
   })
+  it('review r1 #2: format characters are removed first, as the server does (ZWNJ, soft hyphen, zero-width space)', () => {
+    expect(spokenName({ callbackName: null, firstName: 'Mehr\u200cnaz' })).toBe('Mehrnaz')
+    expect(spokenName({ callbackName: null, firstName: 'Zoé\u00ad' })).toBe('Zoé')
+    expect(spokenName({ callbackName: 'Anne\u200b', firstName: null })).toBe('Anne')
+  })
 })
 
 const a = (o) => ({ attemptId: 'a', threadId: 't1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, ...o })
@@ -50,6 +55,8 @@ describe('attempts', () => {
     expect(attemptLine(a({ state: 'closed', outcome: 'no_answer', closeReason: 'voicemail', endedAt: at(9, 5) }), now)).toBe('Rappelé à 09:05 : Messagerie')
     expect(attemptLine(a({ state: 'closed', outcome: 'failed', endedAt: at(9, 5) }), now)).toBe('Rappelé à 09:05 : Échec')
     expect(attemptLine(a({ state: 'expired' }), now)).toBe('Rappel non passé.')
+    // review r1: a call that ended with no known outcome is « Inconnue », as in the register — never « non passé »
+    expect(attemptLine(a({ state: 'closed', outcome: null, endedAt: at(9, 5) }), now)).toBe('Rappelé à 09:05 : Inconnue')
     expect(attemptLine(a({ state: 'cancelled', closeReason: 'withdrawn' }), now)).toBe(null)
   })
 })

@@ -8,6 +8,9 @@ const MAX_CALLBACK_NAME = 30
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const CALLBACK_NAME_RE = /^\p{L}[\p{L}\p{M} '’-]*$/u
 const tidy = (s) => s.normalize('NFC').trim().replace(/\s+/gu, ' ')
+// what the gateway removes from a name before speaking it (`cleanCallbackName`, sensai-chatbot src/agent/callback-claim.ts):
+// control and format characters (a ZWNJ, a soft hyphen, a zero-width space), line / paragraph separators, braces
+const clean = (s) => s.replace(/[\p{C}\u2028\u2029{}]/gu, '').replace(/\s+/gu, ' ').trim()
 
 /** null = not set (her first name is said), '' = the establishment, else the name; `ok: false` = refused. */
 export function normalizeCallbackName(input) {
@@ -21,9 +24,9 @@ export function normalizeCallbackName(input) {
 /** The name the callback says (`renderCallbackTexts` of the gateway): the callback name, or when it is not set the first
  *  name if it passes the same rule; null = the establishment is said. */
 export function spokenName({ callbackName, firstName }) {
-  if (callbackName !== null) return callbackName || null
-  const first = firstName === null ? null : normalizeCallbackName(firstName)
-  return first?.ok && first.value ? first.value : null
+  if (callbackName !== null) return clean(callbackName) || null
+  const first = firstName === null ? null : normalizeCallbackName(clean(firstName))
+  return first?.ok && first.value ? clean(first.value) || null : null
 }
 
 /** The thread's attempt the panel shows: the first one (the server lists open attempts first, then the newest). */
@@ -42,8 +45,9 @@ export function myQueue(attempts) {
 export function attemptLine(a, now = Date.now()) {
   if (a.state === 'queued') return T.cbQueued
   if (a.state === 'dialing' || a.state === 'in_call') return T.cbInCall
-  if ((a.state === 'ended' || a.state === 'closed') && a.outcome && a.endedAt !== null) {
-    const issue = a.outcome === 'no_answer' && a.closeReason === 'voicemail' ? T.cbIssues.voicemail : T.cbIssues[a.outcome]
+  // a call that ended says its outcome; an unknown one is « Inconnue », as in the register (never « non passé »)
+  if ((a.state === 'ended' || a.state === 'closed') && a.endedAt !== null) {
+    const issue = a.outcome === 'no_answer' && a.closeReason === 'voicemail' ? T.cbIssues.voicemail : T.cbIssues[a.outcome] ?? T.cbIssues.unknown
     return T.cbDone(T.when(a.endedAt, now), issue)
   }
   if (a.state === 'cancelled' && a.closeReason === 'withdrawn') return null

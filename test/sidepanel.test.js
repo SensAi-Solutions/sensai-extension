@@ -1340,7 +1340,7 @@ describe('callbacks L3d', () => {
     expect(li(1).textContent).toContain('En file')
     expect(button('Retirer', li(1))).toBeTruthy()
     expect(button('Rappeler', li(1))).toBeUndefined()
-    expect(text()).toContain('Rappel ajouté à votre file.')
+    expect(text()).toContain('Rappel de Client 1 ajouté à votre file.')
     expect(text()).toContain('Ma file : 1 en attente, 0 en cours')
   })
 
@@ -1449,5 +1449,43 @@ describe('callbacks L3d', () => {
     view().querySelector('form input').value = 'Mar'
     await vi.advanceTimersByTimeAsync(60000)
     expect(view().querySelector('form input').value).toBe('Mar')
+  })
+
+  it('review r1 #1: the name form closes when the list is left; a write’s outcome shows even while the form is open', async () => {
+    const { port } = await open({ me: ME(), cbList: CB(), list: LIST, lookup: () => json(200, { state: 'ok', botId: 'bot-1', conversationId: 'conv-1' }) })
+    button('modifier').click()
+    await flush()
+    port.push(sel('A5'))
+    await vi.advanceTimersByTimeAsync(700)
+    button('← Retour à la liste').click()
+    await flush()
+    expect(view().querySelector('form')).toBeNull()
+    expect(button('Rappeler', li(1))).toBeTruthy()
+  })
+
+  it('review r1 #1: with the form open, « Rappeler » still says what happened', async () => {
+    await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(409, { error: 'Ce rappel est déjà en file d’attente', code: 'already_queued' }) })
+    button('modifier').click()
+    await flush()
+    button('Rappeler', li(1)).click()
+    await flush()
+    expect(view().querySelector('[role=status]').textContent).toContain('Ce rappel est déjà en file d’attente')
+    expect(view().querySelector('form')).not.toBeNull()
+  })
+
+  it('review r1 #3: a failed /me read is asked again at the next callbacks read', async () => {
+    let n = 0
+    const { s } = await open({ me: () => (++n === 1 ? json(503, {}) : json(200, { user: { firstName: 'Anne', callbackName: null } })), cbList: CB(), list: LIST })
+    expect(text()).not.toContain('Rappels au nom de')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(s.calls('me')).toHaveLength(2)
+    expect(text()).toContain('Rappels au nom de : Anne')
+  })
+
+  it('review r1 #6: a 429 on « Rappeler » speaks of callbacks, not searches', async () => {
+    await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(429, {}) })
+    button('Rappeler', li(1)).click()
+    await flush()
+    expect(text()).toContain('Trop de demandes de rappel, patientez une minute.')
   })
 })
