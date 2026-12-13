@@ -312,10 +312,10 @@ function renderList() {
 
 const cbFor = (shown) => (shown && cb && cb.botId === shown.botId ? cb : null)
 
-/** Under the title: why the button is off (once), or who the calls name and « Ma file (n) », which opens her queue. */
+/** Under the title: why the button is off (once), or who the calls name; and « Ma file (n) », which opens her queue — also
+ *  while the callbacks are off: her calls launched before stay hers to suspend or clear (Codex r1 #8). */
 function callbackHead(c) {
   if (!c) return null
-  if (!c.available) return el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other })
   const q = myQueue(c.attempts)
   const n = q.queued.length + (q.live ? 1 : 0)
   let queue = null
@@ -323,8 +323,9 @@ function callbackHead(c) {
     const b = el('button', { type: 'button', class: 'link', text: T.myQueueButton(n) })
     if (editingName) b.disabled = true
     b.addEventListener('click', openQueue)
-    queue = el('p', { class: 'meta' }, b, ' — ', c.running ? T.queueRunShort : T.queuePauseShort)
+    queue = el('p', { class: 'meta' }, b, ' — ', c.available && c.running ? T.queueRunShort : T.queuePauseShort)
   }
+  if (!c.available) return el('div', { class: 'callbacks' }, el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }), queue)
   return el('div', { class: 'callbacks' }, nameLine(), queue)
 }
 
@@ -353,7 +354,7 @@ function renderQueue() {
   const status = el('p', { role: 'status', class: listNote?.cls ?? 'muted', text: listNote?.text ?? '' })
   listStatus = status
   const c = cbFor(list && list.ctx === ctx ? list : null)
-  if (!c || !c.available) return render(el('h2', { text: T.queueTitle }), status, backButton())
+  if (!c) return render(el('h2', { text: T.queueTitle }), status, backButton())
   const q = myQueue(c.attempts)
   if (!q.queued.length) clearAsk = false // a question about calls that are gone never comes back by itself (review r1 #4)
   // each render re-arms its buttons: a double click, or a click aimed at a row the re-render moved, lands on nothing (r1 #1)
@@ -366,6 +367,8 @@ function renderQueue() {
   }
   const nodes = [el('h2', { text: T.queueTitle }), status]
   if (!q.live && !q.queued.length) nodes.push(el('p', { class: 'muted', text: T.queueEmpty }))
+  // the callbacks off: nothing leaves — said instead of « en cours » / « lancez-la » (Codex r1 #8)
+  else if (!c.available) nodes.push(el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }))
   else nodes.push(el('p', { class: 'meta', text: c.running ? T.queueRunning : q.ready ? T.queuePaused : T.queueStopped }))
   if (q.live) nodes.push(el('p', { class: 'live', text: T.queueInCall(nameOf(q.live)) })) // never a button: it cannot be stopped
   if (q.queued.length) {
@@ -380,7 +383,7 @@ function renderQueue() {
     })))
   }
   const actions = []
-  if (q.ready > 0) actions.push(btn(T.launch, 'primary', () => { void command('launch') }))
+  if (q.ready > 0 && c.available) actions.push(btn(T.launch, 'primary', () => { void command('launch') }))
   if (c.running) actions.push(btn(T.suspend, 'secondary', () => { void command('suspend') }))
   if (q.queued.length && !clearAsk) actions.push(btn(T.clearQueue, 'danger', () => { clearAsk = true; renderQueue() }))
   if (actions.length) nodes.push(el('div', { class: 'actions' }, ...actions))
@@ -404,6 +407,7 @@ async function command(op) {
   if (cbBusy || !cb || mode !== 'queue') return
   const t = session.listTicket()
   const botId = cb.botId
+  const shown = cb // the optimism applies to the attempts it was asked on, never to a read that came in meanwhile (Codex r1 #4)
   const live = myQueue(cb.attempts).live !== null
   cbBusy = true
   renderQueue()
@@ -413,7 +417,7 @@ async function command(op) {
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
   if (r.kind === 'ok') {
-    if (cb?.botId === botId) {
+    if (cb === shown && cb.botId === botId) {
       for (const a of cb.attempts.filter((x) => x.mine)) {
         if (op === 'launch' && a.state === 'queued') a.launched = true
         if (op === 'suspend' && ['queued', 'dialing', 'in_call'].includes(a.state)) a.launched = false

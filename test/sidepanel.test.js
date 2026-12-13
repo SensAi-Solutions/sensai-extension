@@ -1822,6 +1822,41 @@ describe('callbacks L3e — her queue', () => {
     expect(byLabel('Annuler Client 2')).toBeTruthy()
   })
 
+  it('Codex r1 #4: a command\'s late 200 never rewrites a newer read (a call added meanwhile is not shown cancelled)', async () => {
+    let cleared = false
+    let release
+    const before = [att({ launched: false })]
+    const after = [att({ state: 'cancelled', closeReason: 'withdrawn' }), att({ attemptId: 'att-5', threadId: 'thr-2', launched: true, position: 2 })]
+    await open({ me: ME, list: LIST, cbList: () => json(200, cleared ? { available: true, running: true, attempts: after } : { available: true, running: false, attempts: before }),
+      cbOp: () => { cleared = true; return new Promise((r) => { release = () => r(json(200, { changed: 1 })) }) } })
+    await openQueue()
+    await vi.advanceTimersByTimeAsync(57800)
+    await press(() => button('Vider la file'))
+    await press(() => view().querySelector('.confirm button.danger'))
+    await vi.advanceTimersByTimeAsync(1500) // the scheduled read lands first: her colleague's panel added and launched a call
+    release()
+    await flush()
+    expect(queueRows()).toEqual(['Client 2'])
+    expect(text()).toContain('File en cours')
+  })
+
+  it('Codex r1 #8: callbacks switched off — her queue still shows and can be suspended or cleared, never launched', async () => {
+    const attempts = [att({ launched: true }), att({ attemptId: 'att-2', threadId: 'thr-2', position: 2 })]
+    const { s } = await open({ me: ME, list: LIST, cbList: () => json(200, { available: false, reason: 'switch_off', running: true, attempts }),
+      cbOp: () => json(200, { changed: 1 }) })
+    expect(text()).toContain('Les rappels ne sont pas activés pour cet agent.')
+    expect(text()).toContain('Ma file (2) — en pause')
+    expect(button('Ajouter à ma file')).toBeUndefined()
+    await openQueue()
+    expect(queueRows()).toEqual(['Client 1', 'Client 2'])
+    expect(text()).toContain('Les rappels ne sont pas activés pour cet agent.')
+    expect(text()).not.toContain('File en cours')
+    expect(button('Lancer')).toBeUndefined()
+    expect(button('Vider la file')).toBeTruthy()
+    await press(() => button('Suspendre'))
+    expect(new URL(s.calls('cbOp')[0][0]).pathname).toBe('/api/callbacks/suspend')
+  })
+
   it('r1 #8: a refused move says the server\'s sentence', async () => {
     await open({ me: ME, list: LIST, cbList: () => json(200, { available: true, running: false, attempts: paused.slice(0, 2) }),
       cbMove: () => json(402, { error: 'Abonnement inactif', code: 'subscription_inactive' }) })
