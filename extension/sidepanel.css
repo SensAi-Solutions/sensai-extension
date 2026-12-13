@@ -23,3 +23,7 @@ li.item p { margin: 0; }
 .meta { color: #6b7280; font-size: 12px; }
 .summary { overflow-wrap: anywhere; }
 button.link { border: none; background: transparent; color: inherit; padding: 0; min-height: 28px; margin-top: 10px; text-decoration: underline; }
+
+/* callbacks (L3d) */
+.callback { align-items: center; margin-top: 6px; }
+.name-form input { width: 100%; }
