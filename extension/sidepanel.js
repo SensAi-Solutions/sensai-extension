@@ -11,7 +11,7 @@
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
 import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback, queueCommand, moveCallback } from './lib/api.js'
-import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine } from './lib/callbacks.js'
+import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, historyLine } from './lib/callbacks.js'
 import { T } from './lib/texts.js'
 
 const view = document.getElementById('view')
@@ -46,7 +46,7 @@ let rateBlocked = false // after a 429: no new attempt before the next scheduled
 let locatorBusy = false // one inbox locator read in flight
 const resolvedAt = new Map() // threadId → time of its 200: a read begun before it never brings the client back
 // callbacks L3d (plan 2026-12-11 §5): the agent's callbacks, read with page 1 of the list; who the calls name
-let cb = null // { botId, available, reason, attempts, running } of the last read (a failed read keeps this agent's last one)
+let cb = null // { botId, available, reason, attempts, running, nextDial, history } of the last read (a failed read keeps this agent's last one)
 let clearAsk = false // L3e: « Vider la file » asked — its confirmation is on screen
 let meInfo = null // { firstName, callbackName } of the signed-in member, null while unknown
 let meSeq = 0
@@ -318,13 +318,11 @@ function callbackHead(c) {
   if (!c) return null
   const q = myQueue(c.attempts)
   const n = q.queued.length + (q.live ? 1 : 0)
-  let queue = null
-  if (n > 0) {
-    const b = el('button', { type: 'button', class: 'link', text: T.myQueueButton(n) })
-    if (editingName) b.disabled = true
-    b.addEventListener('click', openQueue)
-    queue = el('p', { class: 'meta' }, b, ' — ', c.available && c.running ? T.queueRunShort : T.queuePauseShort)
-  }
+  // 0.4.1: reachable with an empty queue too — her calls ended today are read there (design 2026-12-14 §2.3)
+  const b = el('button', { type: 'button', class: 'link', text: T.myQueueButton(n) })
+  if (editingName) b.disabled = true
+  b.addEventListener('click', openQueue)
+  const queue = n > 0 ? el('p', { class: 'meta' }, b, ' — ', c.available && c.running ? T.queueRunShort : T.queuePauseShort) : el('p', { class: 'meta' }, b)
   if (!c.available) return el('div', { class: 'callbacks' }, el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }), queue)
   return el('div', { class: 'callbacks' }, nameLine(), queue)
 }
@@ -346,6 +344,12 @@ function openQueue() {
  *  beyond the loaded page is « Client ». */
 function nameOf(a) {
   const it = list?.items.find((i) => i.threadId === a.threadId)
+  return it ? it.displayName?.trim() || T.noName : T.client
+}
+
+/** The same, for an ended call of « Ma file » (it carries its request, not its thread). */
+function nameOfKey(requestKey) {
+  const it = list?.items.find((i) => i.requestKey === requestKey)
   return it ? it.displayName?.trim() || T.noName : T.client
 }
 
@@ -371,6 +375,8 @@ function renderQueue() {
   else if (!c.available) nodes.push(el('p', { class: 'muted', text: T.callbackOff[c.reason] ?? T.callbackOff.other }))
   else nodes.push(el('p', { class: 'meta', text: c.running ? T.queueRunning : q.ready ? T.queuePaused : T.queueStopped }))
   if (q.live) nodes.push(el('p', { class: 'live', text: T.queueInCall(nameOf(q.live)) })) // never a button: it cannot be stopped
+  // 0.4.1: the server's estimate, as it wrote it (« vers » — the admission still decides); null = nothing launched
+  if (c.available && c.nextDial) nodes.push(el('p', { class: 'meta next-dial', text: c.nextDial.label }))
   if (q.queued.length) {
     nodes.push(el('ol', { class: 'items queue' }, ...q.queued.map((a, i) => {
       const name = nameOf(a)
@@ -392,6 +398,11 @@ function renderQueue() {
     no = btn(T.clearNo, 'secondary', () => { clearAsk = false; renderQueue() })
     nodes.push(el('div', { class: 'confirm' }, el('p', { text: T.clearConfirm(q.queued.length, q.live !== null) }), el('div', { class: 'actions' },
       btn(T.clearYes, 'danger', () => { clearAsk = false; void command('clear') }), no)))
+  }
+  // 0.4.1: her calls ended today — read only, never a button (nothing left to launch, move or cancel)
+  if (c.history?.length) {
+    nodes.push(el('h3', { text: T.queueHistoryTitle }), el('ol', { class: 'items history' }, ...c.history.map((h) =>
+      el('li', { class: 'item' }, el('div', { class: 'name', text: nameOfKey(h.requestKey) }), el('div', { class: 'meta', text: historyLine(h) })))))
   }
   nodes.push(backButton())
   render(...nodes)
@@ -597,7 +608,10 @@ async function withdraw(attemptId) {
 /** A callbacks read: applied unless a write of this panel came after it began; a failure keeps this agent's last state. */
 function applyCallbacks(c, botId, startedAt) {
   if (c.kind === 'ok') {
-    if (cbChangedAt < startedAt) cb = { botId, available: c.available, reason: c.reason, attempts: c.attempts, running: c.running }
+    // every field the views read is carried over here (Codex r2 #5: this is the second reconstruction of the answer)
+    if (cbChangedAt < startedAt) {
+      cb = { botId, available: c.available, reason: c.reason, attempts: c.attempts, running: c.running, nextDial: c.nextDial, history: c.history }
+    }
     if (c.available && !meAsked) void loadMe()
   } else if (c.kind === 'forbidden' || cb?.botId !== botId) cb = null
 }

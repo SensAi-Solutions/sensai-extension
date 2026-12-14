@@ -248,13 +248,39 @@ describe('callbacks', () => {
       // L3e: an older server sends neither `launched` nor `position` — every row was launched at once there
       { attemptId: 'att-1', threadId: 'thr-1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, launched: true, position: null },
       { attemptId: 'att-2', threadId: null, state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, closeReason: null, launched: true, position: null },
-    ], running: false })
+    ], running: false, nextDial: null, history: [] })
     expect(s.calls[0].url).toBe(`${API}/api/callbacks?botId=bot-1`)
   })
   it('available false carries its reason; an unknown reason is « other »', async () => {
     expect(await callbacks(server([200, { available: false, reason: 'switch_off', attempts: [] }]).f, 'jwt', 'bot-1'))
-      .toEqual({ kind: 'ok', available: false, reason: 'switch_off', attempts: [], running: false })
+      .toEqual({ kind: 'ok', available: false, reason: 'switch_off', attempts: [], running: false, nextDial: null, history: [] })
     expect((await callbacks(server([200, { available: false, reason: 'weird', attempts: [] }]).f, 'jwt', 'bot-1')).reason).toBe('other')
+  })
+  // 0.4.1 (design 2026-12-14 « rappels : traces » §2.3, Codex r1 #8): the next call and her calls ended today, rebuilt field by field
+  it('nextDial and history are read field by field; an older server sends neither (null, [])', async () => {
+    const h = (o = {}) => ({ attemptId: 'att-7', requestKey: 'conv-7/1', endedAt: 1765400100, outcome: 'not_confirmed', closeReason: null, ...o })
+    const r = await callbacks(server([200, { available: true, attempts: [], running: true,
+      nextDial: { reason: 'next_tick', at: 1765400160, label: 'Prochain appel vers 16 h 02', extra: 'x' },
+      history: [h(), h({ attemptId: 'att-8', requestKey: 'conv-8/1', outcome: 'unknown', closeReason: 'voicemail' })] }]).f, 'jwt', 'bot-1')
+    expect(r.nextDial).toEqual({ reason: 'next_tick', at: 1765400160, label: 'Prochain appel vers 16 h 02' })
+    expect(r.history).toEqual([
+      { attemptId: 'att-7', requestKey: 'conv-7/1', endedAt: 1765400100, outcome: 'not_confirmed', closeReason: null },
+      { attemptId: 'att-8', requestKey: 'conv-8/1', endedAt: 1765400100, outcome: null, closeReason: 'voicemail' },
+    ])
+    const noTime = await callbacks(server([200, { available: true, attempts: [], nextDial: { reason: 'own_call', label: 'Prochain appel après votre appel en cours' } }]).f, 'jwt', 'bot-1')
+    expect(noTime.nextDial).toEqual({ reason: 'own_call', at: null, label: 'Prochain appel après votre appel en cours' })
+  })
+  it('a malformed nextDial is dropped (null) and a malformed history entry skipped — never the whole answer', async () => {
+    for (const nextDial of [{ reason: 'odd', label: 'x' }, { reason: 'pause', label: 12 }, { reason: 'pause', label: 'x'.repeat(201) }, 'x']) {
+      const r = await callbacks(server([200, { available: true, attempts: [], nextDial }]).f, 'jwt', 'bot-1')
+      expect(r.kind).toBe('ok')
+      expect(r.nextDial).toBeNull()
+    }
+    const r = await callbacks(server([200, { available: true, attempts: [], history: [{ attemptId: '../x', requestKey: 'conv-1/1', endedAt: 1 },
+      { attemptId: 'att-1', requestKey: 'bad', endedAt: 1 }, { attemptId: 'att-2', requestKey: 'conv-2/1', endedAt: 'x' },
+      { attemptId: 'att-3', requestKey: 'conv-3/1', endedAt: 5, outcome: 'reached' }] }]).f, 'jwt', 'bot-1')
+    expect(r.history.map((x) => x.attemptId)).toEqual(['att-3'])
+    expect((await callbacks(server([200, { available: true, attempts: [], history: 'x' }]).f, 'jwt', 'bot-1')).history).toEqual([])
   })
   it('a malformed attempt refuses the whole answer; statuses map to closed kinds', async () => {
     expect(await callbacks(server([200, { available: true, attempts: [att({ state: 'odd' })] }]).f, 'jwt', 'bot-1')).toEqual({ kind: 'error' })

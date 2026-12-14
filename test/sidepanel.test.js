@@ -1642,6 +1642,42 @@ describe('callbacks L3e — her queue', () => {
     expect(view().querySelector('p.live').textContent).toBe('Appel en cours : Client 1') // the call in progress goes on
   })
 
+  // 0.4.1 (design 2026-12-14 « rappels : traces » §2.3): the next call's estimate and her calls ended today
+  const NEXT = { reason: 'next_tick', at: T0 + 60, label: 'Prochain appel vers 16 h 02' }
+  const ended = (o = {}) => ({ attemptId: 'att-5', requestKey: 'conv-2/1', endedAt: T0, outcome: 'not_confirmed', closeReason: null, ...o })
+
+  it('the queue says when the next call should leave (the server\'s estimate, as it wrote it)', async () => {
+    const attempts = [att({ launched: true })]
+    await open({ me: ME, cbList: () => json(200, { available: true, running: true, attempts, nextDial: NEXT, history: [] }), list: LIST })
+    await openQueue()
+    expect(view().querySelector('p.next-dial').textContent).toBe('Prochain appel vers 16 h 02')
+  })
+
+  it('her calls ended today, under the queue, each with its hang-up time and outcome, never a button; an unknown end says so', async () => {
+    const history = [ended(), ended({ attemptId: 'att-6', requestKey: 'conv-1/1', outcome: 'unknown' }),
+      ended({ attemptId: 'att-4', requestKey: 'conv-404/1', outcome: 'reached', closeReason: 'wants_human' })]
+    await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: [], nextDial: null, history }), list: LIST })
+    expect(text()).toContain('Ma file (0)')      // reachable with an empty queue
+    await openQueue()
+    const done = [...view().querySelectorAll('ol.history li')]
+    expect(view().querySelector('h3').textContent).toBe('Terminés aujourd’hui')
+    expect(done.map((li) => li.textContent)).toEqual([
+      `Client 2Raccroché à ${T.when(T0)} — non confirmé`,
+      'Client 1Fin inconnue',
+      `ClientRaccroché à ${T.when(T0)} — joint — souhaite vous parler`,
+    ])
+    expect(done.some((li) => li.querySelector('button'))).toBe(false)
+    expect(view().querySelector('p.next-dial')).toBeNull()
+  })
+
+  it('an older server (neither field): no next-call line, no history, the queue as before', async () => {
+    await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: paused }), list: LIST })
+    await openQueue()
+    expect(view().querySelector('p.next-dial')).toBeNull()
+    expect(view().querySelector('ol.history')).toBeNull()
+    expect(queueRows()).toEqual(['Client 1', 'Client 2', 'Client'])
+  })
+
   it('« Vider la file » asks first; « Non » sends nothing; « Oui » clears the calls to come, the live call stays', async () => {
     const attempts = [att({ attemptId: 'live', state: 'dialing', launched: true }), att({ attemptId: 'att-2', threadId: 'thr-2', launched: true, position: 2 })]
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, running: true, attempts }), list: LIST, cbOp: () => json(200, { changed: 1 }) })

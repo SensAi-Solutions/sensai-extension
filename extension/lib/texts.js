@@ -81,6 +81,10 @@ export const T = {
   queueStopped: 'File en pause : aucun appel à lancer.',
   queueEmpty: 'Votre file est vide : ajoutez des clients depuis la liste.',
   queueInCall: (name) => `Appel en cours : ${name}`,
+  // 0.4.1 — her calls ended today (design 2026-12-14 « rappels : traces » §2.3)
+  queueHistoryTitle: 'Terminés aujourd’hui',
+  hungUp: (when, issue) => `Raccroché à ${when} — ${issue}`,
+  endUnknown: 'Fin inconnue',
   launch: 'Lancer',
   suspend: 'Suspendre',
   clearQueue: 'Vider la file',
