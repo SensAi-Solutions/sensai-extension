@@ -33,3 +33,9 @@ ol.items { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8
 .live { font-weight: 600; }
 .confirm { border: 1px solid #fca5a5; border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
 .confirm p { margin: 0 0 8px; }
+
+/* 0.5.0: the mission at « Ajouter à ma file » */
+select, textarea { font: inherit; padding: 8px; border: 1px solid #8a8f98; border-radius: 6px; }
+textarea { resize: vertical; width: 100%; box-sizing: border-box; }
+.add-form p { margin: 0; }
+.report-failed { color: #b91c1c; }

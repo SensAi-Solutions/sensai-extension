@@ -67,3 +67,31 @@ export function attemptLine(a, now = Date.now()) {
   if (a.state === 'cancelled' && a.closeReason === 'withdrawn') return null
   return T.cbNotPlaced
 }
+
+// --- 0.5.0: the mission at « Ajouter à ma file » (design 2026-12-14 rappels-mission v0.4 §1, §4) -----------------------
+
+/** The goals, in the form's order; `complete` is the default. The server's list (`contracts/callback-mission.ts`). */
+export const GOALS = ['complete', 'answer', 'confirm', 'follow_up', 'other']
+/** The instruction's bound, in code points as the server counts them (`MISSION_NOTE_MAX`). */
+export const NOTE_MAX = 300
+const NOTE_REQUIRED = new Set(['answer', 'other'])
+
+/** `answer` carries the answer to pass on, `other` says what to do: both need the instruction. */
+export const noteRequired = (goal) => NOTE_REQUIRED.has(goal)
+
+/** What « Ajouter » sends: `mission` undefined = the default (`complete`, no instruction) — no `mission` key at all; else
+ *  `{goal, note?}`, the note trimmed and never empty. A tab (a cell pasted from a sheet) becomes a space: the server refuses
+ *  control characters (it folds line breaks itself). `ok: false` = a required instruction is missing, or out of bounds. */
+export function missionOf(goal, text) {
+  if (!GOALS.includes(goal)) return { ok: false }
+  const note = typeof text === 'string' ? text.replace(/[\t\v\f]/g, ' ').trim() : ''
+  if ([...note].length > NOTE_MAX || (note === '' && noteRequired(goal))) return { ok: false }
+  if (note === '') return { ok: true, mission: goal === 'complete' ? undefined : { goal } }
+  return { ok: true, mission: { goal, note } }
+}
+
+/** A callback's goal as « Ma file » says it: none (an older server, or the default) is « Compléter la demande ». */
+export const goalLabel = (goal) => T.goals[GOALS.includes(goal) ? goal : 'complete']
+
+/** One of her ended calls whose report the register refused (`sync_state` failed): said under it; else null. */
+export const reportLine = (h) => (h.reportFailed === true ? T.reportFailed : null)

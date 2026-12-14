@@ -118,4 +118,22 @@ export const T = {
   callbackUnknown: 'L’ajout du rappel n’a pas pu être confirmé : vérifiez la liste relue avant de réessayer.',
   callbackWithdrawn: (name) => `Rappel de ${name} retiré de votre file.`,
   callbackGone: 'Ce rappel n’est plus en file : l’appel est peut-être déjà parti.',
+  // 0.5.0 — the mission at « Ajouter à ma file » (design 2026-12-14 rappels-mission v0.4 §1, §4)
+  goalLabel: 'But du rappel',
+  goals: { complete: 'Compléter la demande', answer: 'Répondre à sa question', confirm: 'Confirmer / préciser sa réservation',
+    follow_up: 'Prendre des nouvelles / relancer', other: 'Autre' },
+  goalResults: {
+    complete: 'Les éléments obligatoires obtenus, ou ce que le client a refusé',
+    answer: 'La réponse transmise, ou la question restée ouverte',
+    confirm: 'Ce que le client a confirmé ou corrigé, et ce que l’équipe doit vérifier',
+    follow_up: 'La réponse du client et la suite qu’il souhaite',
+    other: 'Le résultat de la consigne, ou ce qui reste à faire',
+  },
+  expectedResult: (text) => `Résultat attendu : ${text}`,
+  noteLabel: (goal) => (goal === 'answer' ? 'La réponse que l’agent transmettra de votre part'
+    : goal === 'other' ? 'Consigne pour l’agent (obligatoire)' : 'Consigne pour l’agent (facultatif)'),
+  noteCount: (n, max) => `${n} / ${max}`,
+  add: 'Ajouter',
+  missionInvalid: 'Consigne refusée : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.',
+  reportFailed: 'Compte rendu non transmis au registre',
 }

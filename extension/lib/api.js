@@ -1,5 +1,7 @@
 // The Sens Ai calls of the panel. Bearer token only (no cookie), `credentials: 'omit'`, redirects refused. Every answer is
 // reduced to a closed kind; a server text is kept only where the runtime wrote it for a person (resolve).
+import { GOALS } from './callbacks.js'
+
 export const API = 'https://api.sens-ai.work'
 export const APP = 'https://app.sens-ai.biz'
 /** Every request, body included, ends within this delay (plan 2026-12-10 « À traiter » §8 n° 3). */
@@ -181,6 +183,10 @@ function nextDialOf(v) {
   return { reason: v.reason, at: Number.isSafeInteger(v.at) ? v.at : null, label: v.label }
 }
 
+/** 0.5.0 (design 2026-12-14 rappels-mission §4, Codex plan r2 #4): the goal she set — only a known one, else null (=
+ *  « complete »: an older server sends none) — and whether the register refused the report (true only). Tolerant, as nextDial. */
+const missionFields = (x) => ({ goal: GOALS.includes(x.goal) ? x.goal : null, reportFailed: x.reportFailed === true })
+
 /** Her calls ended today, as listed (newest first); an entry that does not read is skipped. An unknown outcome is null. */
 function historyOf(v) {
   if (!Array.isArray(v)) return []
@@ -188,7 +194,7 @@ function historyOf(v) {
   for (const h of v.slice(0, MAX_HISTORY)) {
     if (!h || !isId(h.attemptId) || typeof h.requestKey !== 'string' || !REQUEST_KEY.test(h.requestKey) || !Number.isFinite(h.endedAt)) continue
     out.push({ attemptId: h.attemptId, requestKey: h.requestKey, endedAt: h.endedAt, outcome: OUTCOMES.has(h.outcome) ? h.outcome : null,
-      closeReason: typeof h.closeReason === 'string' ? h.closeReason.slice(0, 32) : null })
+      closeReason: typeof h.closeReason === 'string' ? h.closeReason.slice(0, 32) : null, ...missionFields(h) })
   }
   return out
 }
@@ -211,6 +217,7 @@ export const callbacks = (f, token, botId) => guard(async () => {
       mine: a.mine === true, closeReason: typeof a.closeReason === 'string' ? a.closeReason.slice(0, 32) : null,
       // L3e: an older server sends neither — every row was launched at once there
       launched: a.launched !== false, position: Number.isSafeInteger(a.position) ? a.position : null,
+      ...missionFields(a),
     })
   }
   const reason = data.available ? null : OFF_REASONS.has(data.reason) ? data.reason : 'other'
@@ -218,14 +225,21 @@ export const callbacks = (f, token, botId) => guard(async () => {
     nextDial: nextDialOf(data.nextDial), history: historyOf(data.history) }
 })
 
-/** « Ajouter à ma file » (L3e: `prepare` — launched only while her queue runs). A refusal wrote nothing; any other failure may
- *  have (unknown). */
-export const enqueueCallback = (f, token, botId, requestKey) => guard(async () => {
+/** « Ajouter à ma file » (L3e: `prepare` — launched only while her queue runs). 0.5.0: `mission` `{goal, note?}` (lib/callbacks.js
+ *  `missionOf`); undefined = the default, sent with NO `mission` key (the server refuses `mission: null`). A refusal wrote
+ *  nothing; any other failure may have (unknown). `invalid_mission` = her goal or instruction refused (its text is never shown
+ *  back). */
+export const enqueueCallback = (f, token, botId, requestKey, mission) => guard(async () => {
   if (!isId(botId) || typeof requestKey !== 'string' || !REQUEST_KEY.test(requestKey)) return { kind: 'error' }
-  const { status, data } = await call(f, '/api/callbacks', { method: 'POST', token, body: { botId, requestKey, prepare: true } })
+  if (mission !== undefined && !(mission && GOALS.includes(mission.goal))) return { kind: 'error' }
+  const body = { botId, requestKey, prepare: true }
+  // rebuilt: only the goal and a non-empty instruction leave the panel
+  if (mission) body.mission = typeof mission.note === 'string' && mission.note ? { goal: mission.goal, note: mission.note } : { goal: mission.goal }
+  const { status, data } = await call(f, '/api/callbacks', { method: 'POST', token, body })
   if (status === 201 && isId(data?.attemptId)) return { kind: 'ok', attemptId: data.attemptId }
   if (status === 401) return { kind: 'expired' }
   if (status === 429) return { kind: 'rate' }
+  if (status === 400 && data?.reason === 'invalid_mission') return { kind: 'invalid_mission' }
   if ([400, 402, 403, 404, 409, 422].includes(status)) return { kind: 'refused', message: sentence(data) }
   return { kind: 'error' }
 })

@@ -246,8 +246,11 @@ describe('callbacks', () => {
     const s = server([200, { available: true, attempts: [att(), att({ attemptId: 'att-2', state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, threadId: null })] }])
     expect(await callbacks(s.f, 'jwt', 'bot-1')).toEqual({ kind: 'ok', available: true, reason: null, attempts: [
       // L3e: an older server sends neither `launched` nor `position` — every row was launched at once there
-      { attemptId: 'att-1', threadId: 'thr-1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, launched: true, position: null },
-      { attemptId: 'att-2', threadId: null, state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, closeReason: null, launched: true, position: null },
+      // 0.5.0: nor `goal` / `reportFailed` — null (« complete ») and false
+      { attemptId: 'att-1', threadId: 'thr-1', state: 'queued', outcome: null, endedAt: null, mine: true, closeReason: null, launched: true, position: null,
+        goal: null, reportFailed: false },
+      { attemptId: 'att-2', threadId: null, state: 'closed', outcome: 'reached', endedAt: 1765400000, mine: false, closeReason: null, launched: true, position: null,
+        goal: null, reportFailed: false },
     ], running: false, nextDial: null, history: [] })
     expect(s.calls[0].url).toBe(`${API}/api/callbacks?botId=bot-1`)
   })
@@ -264,8 +267,8 @@ describe('callbacks', () => {
       history: [h(), h({ attemptId: 'att-8', requestKey: 'conv-8/1', outcome: 'unknown', closeReason: 'voicemail' })] }]).f, 'jwt', 'bot-1')
     expect(r.nextDial).toEqual({ reason: 'next_tick', at: 1765400160, label: 'Prochain appel vers 16 h 02' })
     expect(r.history).toEqual([
-      { attemptId: 'att-7', requestKey: 'conv-7/1', endedAt: 1765400100, outcome: 'not_confirmed', closeReason: null },
-      { attemptId: 'att-8', requestKey: 'conv-8/1', endedAt: 1765400100, outcome: null, closeReason: 'voicemail' },
+      { attemptId: 'att-7', requestKey: 'conv-7/1', endedAt: 1765400100, outcome: 'not_confirmed', closeReason: null, goal: null, reportFailed: false },
+      { attemptId: 'att-8', requestKey: 'conv-8/1', endedAt: 1765400100, outcome: null, closeReason: 'voicemail', goal: null, reportFailed: false },
     ])
     const noTime = await callbacks(server([200, { available: true, attempts: [], nextDial: { reason: 'own_call', label: 'Prochain appel après votre appel en cours' } }]).f, 'jwt', 'bot-1')
     expect(noTime.nextDial).toEqual({ reason: 'own_call', at: null, label: 'Prochain appel après votre appel en cours' })
@@ -306,6 +309,50 @@ describe('callbacks', () => {
     expect(await enqueueCallback(server([503, {}]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'error' })
     expect(await enqueueCallback(server(['throw']).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'network' })
     expect(await enqueueCallback(server().f, 'jwt', 'bot-1', 'not-a-key')).toEqual({ kind: 'error' })
+  })
+  // 0.5.0 (design 2026-12-14 rappels-mission §4, Codex plan r2 #4): both decoders keep the goal and the report's failure
+  it('mission: attempts and history keep a known goal (else null) and reportFailed (true only); an older server sends neither', async () => {
+    const h = (o = {}) => ({ attemptId: 'att-7', requestKey: 'conv-7/1', endedAt: 1765400100, outcome: 'reached', closeReason: null, ...o })
+    const r = await callbacks(server([200, { available: true, attempts: [
+      att({ goal: 'answer', reportFailed: false }), att({ attemptId: 'att-2', goal: 'follow_up', reportFailed: true }),
+      att({ attemptId: 'att-3', goal: 'sing', reportFailed: 'true' }), att({ attemptId: 'att-4', goal: 7, reportFailed: 1 }), att({ attemptId: 'att-5' }),
+    ], history: [
+      h({ goal: 'confirm', reportFailed: true }), h({ attemptId: 'att-8', goal: 'complete' }), h({ attemptId: 'att-9', goal: 'COMPLETE', reportFailed: 'yes' }),
+      h({ attemptId: 'att-10', goal: null, reportFailed: false }),
+    ] }]).f, 'jwt', 'bot-1')
+    expect(r.attempts.map((x) => [x.attemptId, x.goal, x.reportFailed])).toEqual([
+      ['att-1', 'answer', false], ['att-2', 'follow_up', true], ['att-3', null, false], ['att-4', null, false], ['att-5', null, false],
+    ])
+    expect(r.history.map((x) => [x.attemptId, x.goal, x.reportFailed])).toEqual([
+      ['att-7', 'confirm', true], ['att-8', 'complete', false], ['att-9', null, false], ['att-10', null, false],
+    ])
+    expect(r.attempts.every((x) => ['complete', 'answer', 'confirm', 'follow_up', 'other', null].includes(x.goal))).toBe(true)
+  })
+  it('mission: POST /api/callbacks sends NO mission key by default; {goal, note} otherwise; never an empty note', async () => {
+    const body = async (mission) => {
+      const s = server([201, { attemptId: 'att-9' }])
+      expect(await enqueueCallback(s.f, 'jwt', 'bot-1', 'conv-1/2', mission)).toEqual({ kind: 'ok', attemptId: 'att-9' })
+      return JSON.parse(s.calls[0].init.body)
+    }
+    const plain = await body(undefined)
+    expect(plain).toEqual({ botId: 'bot-1', requestKey: 'conv-1/2', prepare: true })
+    expect(Object.hasOwn(plain, 'mission')).toBe(false) // never `mission: null`: the server refuses it
+    expect(await body({ goal: 'answer', note: 'Le parking est gratuit.' }))
+      .toEqual({ botId: 'bot-1', requestKey: 'conv-1/2', prepare: true, mission: { goal: 'answer', note: 'Le parking est gratuit.' } })
+    expect(await body({ goal: 'confirm' })).toEqual({ botId: 'bot-1', requestKey: 'conv-1/2', prepare: true, mission: { goal: 'confirm' } })
+    expect(await body({ goal: 'confirm', note: '' })).toEqual({ botId: 'bot-1', requestKey: 'conv-1/2', prepare: true, mission: { goal: 'confirm' } })
+    expect(await body({ goal: 'complete', note: 'Arrivée tardive', extra: 'x' }))
+      .toEqual({ botId: 'bot-1', requestKey: 'conv-1/2', prepare: true, mission: { goal: 'complete', note: 'Arrivée tardive' } })
+  })
+  it('mission: an unknown goal is never sent; a 400 invalid_mission is its own kind (no server text kept)', async () => {
+    const s = server()
+    expect(await enqueueCallback(s.f, 'jwt', 'bot-1', 'conv-1/2', { goal: 'sing' })).toEqual({ kind: 'error' })
+    expect(await enqueueCallback(s.f, 'jwt', 'bot-1', 'conv-1/2', null)).toEqual({ kind: 'error' })
+    expect(s.calls).toHaveLength(0)
+    expect(await enqueueCallback(server([400, { reason: 'invalid_mission' }]).f, 'jwt', 'bot-1', 'conv-1/2', { goal: 'other', note: 'x' }))
+      .toEqual({ kind: 'invalid_mission' })
+    // another 400 keeps the closed refusal it had
+    expect(await enqueueCallback(server([400, { reason: 'invalid_request' }]).f, 'jwt', 'bot-1', 'conv-1/2')).toEqual({ kind: 'refused', message: null })
   })
   it('L3e: launched, position and running are read; anything else stays closed', async () => {
     const r = await callbacks(server([200, { available: true, running: true, attempts: [att({ launched: false, position: 3 }), att({ attemptId: 'att-2', launched: 'x', position: 1.5 })] }]).f, 'jwt', 'bot-1')
