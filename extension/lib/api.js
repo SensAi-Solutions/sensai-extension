@@ -169,6 +169,29 @@ export const setCallbackName = (f, token, value) => guard(async () => {
 const ATTEMPT_STATES = new Set(['queued', 'dialing', 'in_call', 'ended', 'closed', 'cancelled', 'expired'])
 const OUTCOMES = new Set(['reached', 'no_answer', 'not_confirmed', 'failed'])
 const OFF_REASONS = new Set(['switch_off', 'no_line'])
+// 0.4.1 (design 2026-12-14 « rappels : traces » §2.3): the server's estimate of her next call and her calls ended today. Both are
+// read field by field and TOLERANT — a malformed one is dropped, never the whole answer (no button depends on them).
+const NEXT_REASONS = new Set(['next_tick', 'pause', 'window', 'own_call', 'lines_busy', 'tenant_day', 'number_day', 'unavailable'])
+const MAX_LABEL = 200
+const MAX_HISTORY = 50
+
+/** `{reason, at, label}` (`at` = unix seconds or null), or null: absent (an older server), nothing launched, or malformed. */
+function nextDialOf(v) {
+  if (!v || typeof v !== 'object' || !NEXT_REASONS.has(v.reason) || typeof v.label !== 'string' || !v.label || v.label.length > MAX_LABEL) return null
+  return { reason: v.reason, at: Number.isSafeInteger(v.at) ? v.at : null, label: v.label }
+}
+
+/** Her calls ended today, as listed (newest first); an entry that does not read is skipped. An unknown outcome is null. */
+function historyOf(v) {
+  if (!Array.isArray(v)) return []
+  const out = []
+  for (const h of v.slice(0, MAX_HISTORY)) {
+    if (!h || !isId(h.attemptId) || typeof h.requestKey !== 'string' || !REQUEST_KEY.test(h.requestKey) || !Number.isFinite(h.endedAt)) continue
+    out.push({ attemptId: h.attemptId, requestKey: h.requestKey, endedAt: h.endedAt, outcome: OUTCOMES.has(h.outcome) ? h.outcome : null,
+      closeReason: typeof h.closeReason === 'string' ? h.closeReason.slice(0, 32) : null })
+  }
+  return out
+}
 
 /** The agent's callbacks of the last 24 h (open ones first) and whether its button is on. One malformed attempt refuses
  *  the whole answer, as the list does (a hidden queued callback would show a button the server then refuses). */
@@ -191,7 +214,8 @@ export const callbacks = (f, token, botId) => guard(async () => {
     })
   }
   const reason = data.available ? null : OFF_REASONS.has(data.reason) ? data.reason : 'other'
-  return { kind: 'ok', available: data.available, reason, attempts, running: data.running === true }
+  return { kind: 'ok', available: data.available, reason, attempts, running: data.running === true,
+    nextDial: nextDialOf(data.nextDial), history: historyOf(data.history) }
 })
 
 /** « Ajouter à ma file » (L3e: `prepare` — launched only while her queue runs). A refusal wrote nothing; any other failure may

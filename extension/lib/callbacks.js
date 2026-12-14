@@ -45,15 +45,24 @@ export function myQueue(attempts) {
   return { live, queued, ready: queued.filter((a) => !a.launched).length }
 }
 
+/** The outcome an ended call says (the register's words): a voicemail and « souhaite vous parler » have their own. */
+const issueOf = (outcome, closeReason) => (outcome === 'no_answer' && closeReason === 'voicemail' ? T.cbIssues.voicemail
+  : outcome === 'reached' && closeReason === 'wants_human' ? T.cbIssues.wantsHuman : T.cbIssues[outcome] ?? T.cbIssues.unknown)
+
+/** 0.4.1 — one of her calls ended today: « Raccroché à HH:MM — issue »; an unknown outcome says « Fin inconnue » (its time is
+ *  the 20-minute net, not a hang-up — design 2026-12-14 §2.3, F10). */
+export function historyLine(h, now = Date.now()) {
+  if (h.outcome === null) return T.endUnknown
+  return T.hungUp(T.when(h.endedAt, now), issueOf(h.outcome, h.closeReason).toLowerCase())
+}
+
 /** What an item says of its attempt; null = nothing (withdrawn by a receptionist). */
 export function attemptLine(a, now = Date.now()) {
   if (a.state === 'queued') return a.mine ? T.cbQueued : T.cbQueuedColleague
   if (a.state === 'dialing' || a.state === 'in_call') return T.cbInCall
   // a call that ended says its outcome; an unknown one is « Inconnue », as in the register (never « non passé »)
   if ((a.state === 'ended' || a.state === 'closed') && a.endedAt !== null) {
-    const issue = a.outcome === 'no_answer' && a.closeReason === 'voicemail' ? T.cbIssues.voicemail
-      : a.outcome === 'reached' && a.closeReason === 'wants_human' ? T.cbIssues.wantsHuman : T.cbIssues[a.outcome] ?? T.cbIssues.unknown
-    return T.cbDone(T.when(a.endedAt, now), issue)
+    return T.cbDone(T.when(a.endedAt, now), issueOf(a.outcome, a.closeReason))
   }
   if (a.state === 'cancelled' && a.closeReason === 'withdrawn') return null
   return T.cbNotPlaced
