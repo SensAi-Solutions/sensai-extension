@@ -3,6 +3,8 @@
 // modules are never mocked): the event sequences of plan 2026-12-10 « À traiter » §1 lot 5, §7 n° 4 and §8, and of
 // Codex extension r1 #1 / #3.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { URL as NodeURL } from 'node:url'
 import { T } from '../extension/lib/texts.js'
 
 function fakeChrome(initialToken) {
@@ -162,6 +164,25 @@ async function listConfirmYes(n = 1) {
 async function detail(port, nameBox = 'A9') {
   port.push(sel(nameBox))
   await vi.advanceTimersByTimeAsync(600)
+}
+/** 0.5.0: « Ajouter à ma file » opens the mission form; « Ajouter » sends it — the default goal unless one is chosen. Both
+ *  clicks are deliberate (past the 0.5 s during which a freshly drawn button ignores clicks, Codex r1 #1). */
+const addForm = () => view().querySelector('form.add-form')
+async function chooseMission({ goal, note } = {}) {
+  if (goal !== undefined) { const g = addForm().querySelector('select'); g.value = goal; g.dispatchEvent(new Event('change')) }
+  if (note !== undefined) { const t = addForm().querySelector('textarea'); t.value = note; t.dispatchEvent(new Event('input')) }
+}
+async function openAddForm(find) {
+  await vi.advanceTimersByTimeAsync(600)
+  find().click()
+  await flush()
+}
+async function addToQueue(find, mission = {}) {
+  await openAddForm(find)
+  await chooseMission(mission)
+  await vi.advanceTimersByTimeAsync(600)
+  button('Ajouter', addForm()).click()
+  await flush()
 }
 
 // --- sign-in (unchanged) ---------------------------------------------------------------------------------------------
@@ -1341,8 +1362,7 @@ describe('callbacks L3d', () => {
 
   it('« Ajouter à ma file » queues the request: POST {botId, requestKey}, « Dans ma file » with « Retirer », her queue counted', async () => {
     const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1))) // 0.5.0: through the form, its default goal
     expect(s.calls('cbAdd').map(([, init]) => JSON.parse(init.body))).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true }])
     expect(li(1).textContent).toContain('Dans ma file')
     expect(button('Retirer', li(1))).toBeTruthy()
@@ -1353,8 +1373,7 @@ describe('callbacks L3d', () => {
 
   it('a refusal shows the server sentence and queues nothing', async () => {
     await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(422, { error: 'Ce numéro a atteint sa limite de rappels pour aujourd’hui', code: 'client_cap' }) })
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1)))
     expect(text()).toContain('Ce numéro a atteint sa limite de rappels pour aujourd’hui')
     expect(li(1).textContent).not.toContain('Dans ma file')
     expect(button('Ajouter à ma file', li(1))).toBeTruthy()
@@ -1362,8 +1381,7 @@ describe('callbacks L3d', () => {
 
   it('an unknown outcome (503) says so and asks the list again — never a second POST by itself', async () => {
     const { s } = await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(503, {}) })
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1)))
     expect(text()).toContain('L’ajout du rappel n’a pas pu être confirmé')
     await vi.advanceTimersByTimeAsync(16000)
     expect(s.calls('cbList').length).toBe(2)
@@ -1412,8 +1430,7 @@ describe('callbacks L3d', () => {
     })
     await vi.advanceTimersByTimeAsync(60000) // the scheduled read starts and waits on its callbacks part
     expect(s.calls('cbList').length).toBe(2)
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1)))
     release()
     await flush()
     expect(li(1).textContent).toContain('Dans ma file')
@@ -1490,11 +1507,12 @@ describe('callbacks L3d', () => {
     expect(text()).toContain('Rappels au nom de : Anne')
   })
 
-  it('review r1 #6: a 429 on « Ajouter à ma file » speaks of callbacks, not searches', async () => {
+  it('review r1 #6: a 429 on « Ajouter à ma file » speaks of callbacks, not searches; nothing was written: the form stays', async () => {
     await open({ me: ME(), cbList: CB(), list: LIST, cbAdd: () => json(429, {}) })
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1)), { goal: 'follow_up', note: 'Demander si le séjour s’est bien passé' })
     expect(text()).toContain('Trop de demandes de rappel, patientez une minute.')
+    expect(addForm().querySelector('textarea').value).toBe('Demander si le séjour s’est bien passé')
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
   })
 
   it('Codex r1 #1: a click in the 0.5 s after a render is ignored (a row the list moved under the cursor)', async () => {
@@ -1502,9 +1520,9 @@ describe('callbacks L3d', () => {
     await vi.advanceTimersByTimeAsync(60000) // the scheduled read draws the rows again, just now
     button('Ajouter à ma file', li(1)).click() // at once, on the redrawn row
     await flush()
+    expect(addForm()).toBeNull()
     expect(srv.calls('cbAdd')).toHaveLength(0)
-    await press(button('Ajouter à ma file', li(1)))
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', li(1)))
     expect(srv.calls('cbAdd')).toHaveLength(1)
   })
 
@@ -1560,15 +1578,23 @@ describe('callbacks L3d', () => {
 
   it('Codex r1 #5 (queue): a 201 for an attempt the read already shows adds no second one', async () => {
     let releaseAdd
+    let releaseRead
     let added = false
+    let reads = 0
     await open({
       me: ME(), list: LIST,
-      cbList: () => json(200, { available: true, attempts: added ? [att({ attemptId: 'att-7' })] : [] }),
+      cbList: () => (++reads === 1 ? json(200, { available: true, attempts: [] })
+        : new Promise((r) => { releaseRead = () => r(json(200, { available: true, attempts: added ? [att({ attemptId: 'att-7' })] : [] })) })),
       cbAdd: () => { added = true; return new Promise((r) => { releaseAdd = () => r(json(201, { attemptId: 'att-7' })) }) },
     })
-    await vi.advanceTimersByTimeAsync(54000)
-    await press(button('Ajouter à ma file', li(1))) // the POST leaves ~5 s before the scheduled read (within its own 10 s)
-    await vi.advanceTimersByTimeAsync(5500) // the read sees the committed attempt before the 201 arrives
+    await vi.advanceTimersByTimeAsync(60000) // the scheduled read starts and waits on its callbacks part
+    expect(reads).toBe(2)
+    await openAddForm(() => button('Ajouter à ma file', li(1))) // the form opens while it is in flight (none starts after)
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    releaseRead() // the read sees the committed attempt before the 201 arrives
+    await flush()
     releaseAdd()
     await flush()
     expect(text()).toContain('Ma file (1)')
@@ -1732,8 +1758,7 @@ describe('callbacks L3e — her queue', () => {
   it('« Ajouter à ma file » while her queue runs: the new call is launched with the others (« en cours » stays)', async () => {
     const running = [att({ launched: true })]
     await open({ me: ME, cbList: () => json(200, { available: true, running: true, attempts: running }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
-    await vi.advanceTimersByTimeAsync(600)
-    await press(() => button('Ajouter à ma file', items()[1]))
+    await addToQueue(() => button('Ajouter à ma file', items()[1]))
     expect(text()).toContain('Ma file (2) — en cours')
     await openQueue()
     expect(queueRows()).toEqual(['Client 1', 'Client 2'])
@@ -1798,10 +1823,8 @@ describe('callbacks L3e — her queue', () => {
           att({ attemptId: 'att-7', threadId: 'thr-2', launched: false, position: 2 })]
         return json(201, { attemptId: 'att-7' })
       } })
-    await vi.advanceTimersByTimeAsync(600)
     const reads = s.calls('cbList').length
-    button('Ajouter à ma file', items()[1]).click()
-    await flush()
+    await addToQueue(() => button('Ajouter à ma file', items()[1]))
     await vi.advanceTimersByTimeAsync(16000)
     expect(s.calls('cbList').length).toBeGreaterThan(reads)
     expect(text()).toContain('Ma file (1) — en pause')
@@ -1901,5 +1924,192 @@ describe('callbacks L3e — her queue', () => {
     byLabel('Descendre Client 1').click()
     await flush()
     expect(text()).toContain('Abonnement inactif')
+  })
+})
+
+// 0.5.0 (design 2026-12-14 rappels-mission v0.4 §1, §4; plan T11): the mission she sets at « Ajouter à ma file »
+describe('callbacks 0.5.0 — the mission at the add', () => {
+  const ME = () => json(200, { user: { firstName: 'Anne', callbackName: null } })
+  const att = (o = {}) => ({ attemptId: 'att-1', threadId: 'thr-1', requestKey: 'conv-1/1', state: 'queued', outcome: null, endedAt: null, mine: true,
+    closeReason: null, launched: false, position: 1, ...o })
+  const LIST = () => json(200, page([item(1, { callbackNumber: true }), item(2, { callbackNumber: true })]))
+  const li = (n) => items().find((x) => x.querySelector('.name').textContent === `Client ${n}`)
+  const addOf = (n) => () => button('Ajouter à ma file', li(n))
+  const sent = (s) => s.calls('cbAdd').map(([, init]) => JSON.parse(init.body))
+  const field = (sel) => addForm().querySelector(sel)
+  const text = () => view().textContent
+  const openQueue = async () => { button(text().match(/Ma file \(\d+\)/)[0]).click(); await flush() }
+
+  it('the form: « Compléter la demande » preselected among the four goals (0.5.1: « Autre » gone), its expected result, no message field', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    expect(addForm()).not.toBeNull()
+    expect(view().querySelector('h2').textContent).toBe('Ajouter à ma file')
+    expect(view().querySelector('p.name').textContent).toBe('Client 1')
+    expect(items()).toHaveLength(0) // the form replaces the list until « Ajouter » or « Annuler »
+    expect(field('select').value).toBe('complete')
+    expect([...field('select').options].map((o) => [o.value, o.textContent])).toEqual([
+      ['complete', 'Compléter la demande'], ['answer', 'Répondre à sa question'], ['confirm', 'Confirmer / préciser sa réservation'],
+      ['follow_up', 'Prendre des nouvelles / relancer']])
+    expect(field('p.expected').textContent).toBe('Résultat attendu : Les éléments obligatoires obtenus, ou ce que le client a refusé')
+    // 0.5.1 (design 2026-12-15 rappels-message-lu §2.1): « Compléter » takes no message — the field, its counter and its help hidden
+    expect(field('label.note').hidden).toBe(true)
+    expect(field('p.counter').hidden).toBe(true)
+    expect(field('p.help').hidden).toBe(true)
+    // no native maxlength: it counts UTF-16 units and would cut a valid message with emoji (Codex lot 2 r1 #8)
+    expect(field('textarea').hasAttribute('maxlength')).toBe(false)
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    expect(sent(s)).toEqual([])
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true }]) // the default: no `mission` key
+    expect(addForm()).toBeNull()
+    expect(text()).toContain('Rappel de Client 1 ajouté à votre file.')
+  })
+
+  // code review r1 F9: happy-dom applies no CSS, so the tests above read the `hidden` property only; in Chrome `label { display:
+  // grid }` overrides the browser's own `[hidden]` — without this rule the message field shows under « Compléter » again
+  it('the stylesheet keeps `[hidden]` hidden whatever an element\'s display rule', () => {
+    const css = readFileSync(new NodeURL('../extension/sidepanel.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/^\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/m)
+  })
+
+  it('« Répondre à sa question »: the message is required — « Ajouter » stays off until it is typed; the counter follows; {goal, note} is sent', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    await chooseMission({ goal: 'answer' })
+    expect(field('p.expected').textContent).toBe('Résultat attendu : La réponse transmise, ou la question restée ouverte')
+    // 0.5.1: the field is her message to the client, read word for word; the help says the language, no link, the transcript
+    expect(field('label.note').hidden).toBe(false)
+    expect(field('label.note').textContent).toBe('Votre message au client (lu mot pour mot)')
+    expect(field('p.help').hidden).toBe(false)
+    expect(field('p.help').textContent).toBe('Écrivez-le dans la langue de sa demande ; pas de lien (il ne serait pas lu) ; ce message apparaît dans le compte rendu de l’appel.')
+    expect(field('p.counter').textContent).toBe('0 / 300')
+    expect(field('textarea').getAttribute('aria-required')).toBe('true')
+    expect(button('Ajouter', addForm()).disabled).toBe(true)
+    await chooseMission({ note: '  \n ' })
+    expect(button('Ajouter', addForm()).disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([])
+    await chooseMission({ note: 'Le parking est gratuit.' })
+    expect(field('p.counter').textContent).toBe('23 / 300')
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'answer', note: 'Le parking est gratuit.' } }])
+  })
+
+  // Codex lot 2 r1 #8: the bound is 300 CODE POINTS (the counter, the validation and the server); an emoji is two UTF-16 units
+  it('a message of 300 code points with emoji is counted 300 / 300 and sent whole; one more turns « Ajouter » off', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    const note = '🙂'.repeat(20) + 'a'.repeat(280)
+    expect(note.length).toBe(320) // UTF-16 units: a native maxlength of 300 would have cut it
+    await chooseMission({ goal: 'answer', note: `${note}b` })
+    expect(field('p.counter').textContent).toBe('301 / 300')
+    expect(button('Ajouter', addForm()).disabled).toBe(true)
+    await chooseMission({ note })
+    expect(field('p.counter').textContent).toBe('300 / 300')
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'answer', note } }])
+  })
+
+  it('0.5.1: « Confirmer » and « Prendre des nouvelles » require the message too; back to « Compléter », the text typed is never sent', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    for (const goal of ['confirm', 'follow_up']) {
+      await chooseMission({ goal })
+      expect(field('label.note').textContent, goal).toBe('Votre message au client (lu mot pour mot)')
+      expect(field('textarea').getAttribute('aria-required'), goal).toBe('true')
+      expect(button('Ajouter', addForm()).disabled, goal).toBe(true)
+    }
+    await chooseMission({ note: 'Vous arrivez bien le 20 ?' })
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    await chooseMission({ goal: 'complete' })
+    expect(field('label.note').hidden).toBe(true)
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true }])
+  })
+
+  it('« Annuler » closes the form: nothing is sent, the list is back with its button', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    await chooseMission({ goal: 'answer', note: 'Oui, le petit-déjeuner est servi dès 7 h.' })
+    button('Annuler', addForm()).click()
+    await flush()
+    expect(addForm()).toBeNull()
+    expect(sent(s)).toEqual([])
+    expect(names()).toEqual(['Client 1', 'Client 2'])
+    expect(button('Ajouter à ma file', li(1))).toBeTruthy()
+  })
+
+  it('a refused mission (400 invalid_mission): the form stays with what she typed and a French error that never repeats the note', async () => {
+    const note = 'La chambre 12 est disponible au lieu de la 14.'
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(400, { reason: 'invalid_mission' }) })
+    await addToQueue(addOf(1), { goal: 'answer', note })
+    expect(sent(s)).toHaveLength(1)
+    expect(addForm()).not.toBeNull()
+    expect(field('select').value).toBe('answer')
+    expect(field('textarea').value).toBe(note)
+    const alert = field('p.error')
+    expect(alert.getAttribute('role')).toBe('alert')
+    expect(alert.textContent).toBe('Message refusé : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.')
+    expect(text()).not.toContain('chambre 12') // the note is only in the field's value, never written as text
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    expect(button('Annuler', addForm()).disabled).toBe(false)
+  })
+
+  it('a row selected in the sheet, or a minute passing, while the form is open changes nothing: no lookup, no read, the text kept', async () => {
+    const { s, port } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST })
+    await openAddForm(addOf(1))
+    await chooseMission({ goal: 'follow_up', note: 'Demander des nouvelles' })
+    const listReads = s.calls('list').length
+    port.push(sel('A9'))
+    await vi.advanceTimersByTimeAsync(70000)
+    expect(s.calls('lookup')).toHaveLength(0)
+    expect(s.calls('list')).toHaveLength(listReads)
+    expect(field('select').value).toBe('follow_up')
+    expect(field('textarea').value).toBe('Demander des nouvelles')
+    button('Annuler', addForm()).click()
+    await flush()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.calls('list').length).toBeGreaterThan(listReads) // back on the list, the overdue read runs
+  })
+
+  it('« Ma file » says each queued call’s goal (none, or one it does not know ⇒ « Compléter la demande »)', async () => {
+    const attempts = [att({ goal: 'answer' }), att({ attemptId: 'att-2', threadId: 'thr-2', position: 2 }), att({ attemptId: 'att-3', threadId: 'thr-3', position: 3, goal: 'sing' })]
+    await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts }), list: LIST })
+    await openQueue()
+    expect([...view().querySelectorAll('ol.queue li')].map((x) => [x.querySelector('.name').textContent, x.querySelector('.goal').textContent])).toEqual([
+      ['Client 1', 'Répondre à sa question'], ['Client 2', 'Compléter la demande'], ['Client', 'Compléter la demande']])
+  })
+
+  it('a call just added says the goal she chose in « Ma file » at once', async () => {
+    await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await addToQueue(addOf(2), { goal: 'follow_up', note: 'Tout s’est bien passé ?' })
+    await openQueue()
+    const row = view().querySelector('ol.queue li')
+    expect(row.querySelector('.name').textContent).toBe('Client 2')
+    expect(row.querySelector('.goal').textContent).toBe('Prendre des nouvelles / relancer')
+  })
+
+  it('« Terminés aujourd’hui »: « Compte rendu non transmis au registre » under a call whose report the register refused (raw answer, through the decoder)', async () => {
+    const ended = (o = {}) => ({ attemptId: 'att-5', requestKey: 'conv-2/1', endedAt: T0, outcome: 'reached', closeReason: null, ...o })
+    const history = [ended({ reportFailed: true, goal: 'answer' }), ended({ attemptId: 'att-6', requestKey: 'conv-1/1', reportFailed: 'true' }),
+      ended({ attemptId: 'att-4', requestKey: 'conv-404/1' })] // the last one from an older server: neither field
+    await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: [], nextDial: null, history }), list: LIST })
+    await openQueue()
+    const done = [...view().querySelectorAll('ol.history li')]
+    expect(done.map((x) => x.querySelector('.report-failed')?.textContent ?? null)).toEqual(['Compte rendu non transmis au registre', null, null])
+    expect(done[0].textContent).toBe(`Client 2Raccroché à ${T.when(T0)} — jointCompte rendu non transmis au registre`)
+    expect(done[1].textContent).toBe(`Client 1Raccroché à ${T.when(T0)} — joint`)
   })
 })

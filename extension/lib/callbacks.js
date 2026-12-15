@@ -67,3 +67,37 @@ export function attemptLine(a, now = Date.now()) {
   if (a.state === 'cancelled' && a.closeReason === 'withdrawn') return null
   return T.cbNotPlaced
 }
+
+// --- 0.5.0: the mission at « Ajouter à ma file » (design 2026-12-14 rappels-mission v0.4 §1, §4) -----------------------
+
+/** The server's goals (`contracts/callback-mission.ts`): what the decoders and « Ma file » know. `other` is retired (0.5.1): the
+ *  server refuses it at the add, a row written before is still read. */
+export const GOALS = ['complete', 'answer', 'confirm', 'follow_up', 'other']
+/** The form's goals, in its order; `complete` is the default (0.5.1, design 2026-12-15 rappels-message-lu v0.3 §2.1: « Autre »
+ *  is gone). */
+export const FORM_GOALS = ['complete', 'answer', 'confirm', 'follow_up']
+/** The message's bound, in code points as the server counts them (`MISSION_NOTE_MAX`). */
+export const NOTE_MAX = 300
+const NOTE_REQUIRED = new Set(['answer', 'confirm', 'follow_up'])
+
+/** 0.5.1: « Répondre », « Confirmer » and « Prendre des nouvelles » carry her message to the client, read word for word by
+ *  the platform: it is required (`NOTE_REQUIRED_GOALS`); « Compléter » takes none. */
+export const noteRequired = (goal) => NOTE_REQUIRED.has(goal)
+
+/** What « Ajouter » sends: `mission` undefined = « Compléter » — no `mission` key at all, whatever the field holds (it is
+ *  hidden; no message on this goal); else `{goal, note}`, the note trimmed and never empty. A tab (a cell pasted from a sheet)
+ *  becomes a space: the server refuses control characters (it folds line breaks itself). `ok: false` = a required message is
+ *  missing, out of bounds, or a goal the form does not offer. */
+export function missionOf(goal, text) {
+  if (!FORM_GOALS.includes(goal)) return { ok: false }
+  if (goal === 'complete') return { ok: true, mission: undefined }
+  const note = typeof text === 'string' ? text.replace(/[\t\v\f]/g, ' ').trim() : ''
+  if ([...note].length > NOTE_MAX || note === '') return { ok: false }
+  return { ok: true, mission: { goal, note } }
+}
+
+/** A callback's goal as « Ma file » says it: none (an older server, or the default) is « Compléter la demande ». */
+export const goalLabel = (goal) => T.goals[GOALS.includes(goal) ? goal : 'complete']
+
+/** One of her ended calls whose report the register refused (`sync_state` failed): said under it; else null. */
+export const reportLine = (h) => (h.reportFailed === true ? T.reportFailed : null)

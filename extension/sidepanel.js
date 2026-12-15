@@ -6,12 +6,16 @@
 //   unless its state, read at the selection, says there is nothing to resolve (owner 12-11);
 // - CONFIRM: « Résoudre » from the list or from a detail; at the final click the thread is read again and compared;
 // - QUEUE (L3e, design 2026-12-13 v0.2 §3.1): her callback queue of the agent — « Lancer », « Suspendre », « Vider la file »,
-//   ↑ / ↓ and « Annuler »; the clients are added from the list (« Ajouter à ma file »).
+//   ↑ / ↓ and « Annuler »; the clients are added from the list (« Ajouter à ma file »);
+// - ADD (0.5.0, design 2026-12-14 rappels-mission v0.4 §4): « Ajouter à ma file » opens the form of her mission — the goal,
+//   its expected result, her instruction — sent by « Ajouter »; « Annuler » goes back to the list. 0.5.1 (design 2026-12-15
+//   rappels-message-lu v0.3 §2.1, §2.4): four goals (« Autre » gone); on « Répondre », « Confirmer » and « Prendre des
+//   nouvelles » her message to the client, read word for word by the platform, is required; « Compléter » takes none.
 // Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
 import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback, queueCommand, moveCallback } from './lib/api.js'
-import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, historyLine } from './lib/callbacks.js'
+import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, historyLine, FORM_GOALS, NOTE_MAX, noteRequired, missionOf, goalLabel, reportLine } from './lib/callbacks.js'
 import { T } from './lib/texts.js'
 
 const view = document.getElementById('view')
@@ -32,7 +36,7 @@ let checkWaiter = null // the one « check » in flight: { id, finish }
 let ctx = null // `<spreadsheetId>#<gid>`; null until the port's first selection
 let reg = null // { spreadsheetId, gid } of ctx
 let halted = null // { text, cls } shown instead of the list (not a register, no inbox access): nothing is read
-let mode = 'list' // 'list' | 'detail' | 'confirm' | 'queue'
+let mode = 'list' // 'list' | 'detail' | 'confirm' | 'queue' | 'add'
 let confirmFrom = null // 'list' | 'detail' while mode is 'confirm'
 let list = null // the last list read with this token: { ctx, botId, items, page, hasNext }
 let listNote = null // { text, cls, outcome } under the list's title
@@ -221,7 +225,7 @@ function onSelection(m) {
   if (here === null || here !== ctx) return enterRegister(m, here, sel)
   if (halted) return
   if (mode === 'confirm' && confirmFrom === 'list') return // a list confirmation ignores row changes (plan §7 n° 4)
-  if (mode === 'queue') return // the queue view ignores row changes: it is left by « ← Retour »
+  if (mode === 'queue' || mode === 'add') return // the queue view and the add form ignore row changes: they are left by a button
   // moving within the row already taken in asks nothing again (each lookup is a Google read)
   const key = rowKey(m, sel)
   if (key && session.sameRow(key)) return
@@ -382,6 +386,7 @@ function renderQueue() {
       const name = nameOf(a)
       return el('li', { class: 'item' },
         el('div', { class: 'name', text: name }),
+        el('div', { class: 'meta goal', text: goalLabel(a.goal) }), // 0.5.0: the goal she set at the add
         el('div', { class: 'actions' },
           btn('↑', 'secondary', () => { void move(a.attemptId, 'up') }, { label: T.moveUp(name), off: i === 0 }),
           btn('↓', 'secondary', () => { void move(a.attemptId, 'down') }, { label: T.moveDown(name), off: i === q.queued.length - 1 }),
@@ -402,7 +407,9 @@ function renderQueue() {
   // 0.4.1: her calls ended today — read only, never a button (nothing left to launch, move or cancel)
   if (c.history?.length) {
     nodes.push(el('h3', { text: T.queueHistoryTitle }), el('ol', { class: 'items history' }, ...c.history.map((h) =>
-      el('li', { class: 'item' }, el('div', { class: 'name', text: nameOfKey(h.requestKey) }), el('div', { class: 'meta', text: historyLine(h) })))))
+      el('li', { class: 'item' }, el('div', { class: 'name', text: nameOfKey(h.requestKey) }), el('div', { class: 'meta', text: historyLine(h) }),
+        // 0.5.0 (design 2026-12-14 rappels-mission §0 #7): the register refused this call's report
+        reportLine(h) ? el('div', { class: 'meta report-failed', text: reportLine(h) }) : null))))
   }
   nodes.push(backButton())
   render(...nodes)
@@ -535,7 +542,7 @@ function callbackRow(it, c) {
       const b = el('button', { type: 'button', class: 'secondary', text: T.callBack })
       if (cbBusy || editingName) b.disabled = true
       const armedAt = Date.now() + CALLBACK_CLICK_ARM_MS
-      b.addEventListener('click', () => { if (Date.now() >= armedAt) void callBack(it) })
+      b.addEventListener('click', () => { if (Date.now() >= armedAt) openAdd(it) })
       nodes.push(b)
     } else nodes.push(el('span', { class: 'meta', text: T.noNumber }))
   }
@@ -545,40 +552,104 @@ function callbackRow(it, c) {
 /** A write's outcome, kept until the receptionist acts again. */
 const cbOutcome = (text, cls) => note(text, cls, true) // in place too: the list is not re-rendered over the name form
 
-async function callBack(it) {
-  if (cbBusy || editingName || !cb || mode !== 'list') return
+/** « Ajouter à ma file » (0.5.0, design 2026-12-14 rappels-mission v0.4 §1, §4): the form of her mission replaces the list.
+ *  Like the confirmation, it reads nothing in the background and ignores row changes: what she types stays. */
+function openAdd(it) {
+  if (cbBusy || editingName || !cb?.available || mode !== 'list') return
+  clearTimeout(debounce)
+  session.forgetRow()
+  session.ticket() // a row lookup in flight never moves the form to a detail
+  mode = 'add'
+  renderAdd(it)
+}
+
+function renderAdd(it) {
+  const name = it.displayName?.trim() || T.noName
+  // 0.5.1 (design 2026-12-15 rappels-message-lu v0.3 §2.1): four goals, « Autre » gone
+  const goal = el('select', {}, ...FORM_GOALS.map((g) => el('option', { value: g, text: T.goals[g] })))
+  goal.value = 'complete'
+  const expected = el('p', { class: 'meta expected' })
+  const noteLabel = el('span')
+  // no native maxlength: it counts UTF-16 units and cuts a valid message with emoji — the counter and `missionOf` bound
+  // it in code points, as the server does (Codex lot 2 r1 #8)
+  const note = el('textarea', { rows: '3' })
+  const noteField = el('label', { class: 'note' }, noteLabel, note)
+  const counter = el('p', { class: 'meta counter' })
+  // 0.5.1 (§2.4): the language advice, no link, and the call's transcript keeps the message
+  const help = el('p', { class: 'meta help', text: T.noteHelp })
+  const add = el('button', { type: 'submit', class: 'primary', text: T.add })
+  const cancel = el('button', { type: 'button', class: 'secondary', text: T.no })
+  const err = el('p', { class: 'error', role: 'alert' })
+  const form = el('form', { class: 'add-form' }, el('label', {}, T.goalLabel, goal), expected,
+    noteField, counter, help, el('div', { class: 'actions' }, add, cancel), err)
+  // the expected result, the message field (« Compléter » takes none: hidden) and whether « Ajouter » may be clicked follow the
+  // goal and the text
+  const sync = () => {
+    const withMessage = noteRequired(goal.value)
+    expected.textContent = T.expectedResult(T.goalResults[goal.value])
+    noteLabel.textContent = T.noteLabel(goal.value)
+    noteField.hidden = !withMessage
+    counter.hidden = !withMessage
+    help.hidden = !withMessage
+    note.setAttribute('aria-required', String(withMessage))
+    counter.textContent = T.noteCount([...note.value].length, NOTE_MAX)
+    add.disabled = cbBusy || !missionOf(goal.value, note.value).ok
+  }
+  goal.addEventListener('change', sync)
+  note.addEventListener('input', sync)
+  cancel.addEventListener('click', () => { if (mode === 'add' && !cbBusy) toList() })
+  // a double click on « Ajouter à ma file » never lands on « Ajouter » (Codex r1 #1)
+  const armedAt = Date.now() + CALLBACK_CLICK_ARM_MS
+  form.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const m = missionOf(goal.value, note.value)
+    if (Date.now() < armedAt || !m.ok) return
+    void addCallback(it, m.mission, { form, add, cancel, err, sync })
+  })
+  sync()
+  render(el('h2', { text: T.callBack }), el('p', { class: 'name', text: name }), form)
+  goal.focus()
+}
+
+/** « Ajouter »: one write at a time. Back to the list with its outcome — except when nothing was written and her text is
+ *  worth keeping (her mission refused, too many requests): the form stays. */
+async function addCallback(it, mission, ui) {
+  if (cbBusy || !cb || mode !== 'add') return
   const t = session.listTicket()
   const botId = cb.botId
   cbBusy = true
-  refreshList()
+  ui.add.disabled = true
+  ui.cancel.disabled = true
+  ui.err.textContent = ''
   let r
-  try { r = await enqueueCallback(fetch, token, botId, it.requestKey) } finally { cbBusy = false }
-  if (!session.isListCurrent(t)) return refreshList() // its buttons were drawn disabled (review r1 #5)
+  try { r = await enqueueCallback(fetch, token, botId, it.requestKey, mission) } finally { cbBusy = false }
+  if (!session.isListCurrent(t)) return refreshList() // another register, tab or token: the list of that one is on screen
   if (r.kind === 'expired') return expire()
   cbChangedAt = Date.now()
+  // still current ⇒ still this form: « Annuler » was off, and anything else that leaves it voids the list ticket
+  if (r.kind === 'invalid_mission' || r.kind === 'rate') {
+    ui.cancel.disabled = false
+    ui.sync()
+    // a closed sentence: the server's answer never carries her instruction back (it may hold personal data)
+    ui.err.textContent = r.kind === 'rate' ? T.callbackRate : T.missionInvalid
+    return
+  }
+  const name = it.displayName?.trim() || T.noName
   if (r.kind === 'ok') {
     // upserted by id: a read that already shows it adds no second one (Codex r1 #5)
     if (cb?.botId === botId && !cb.attempts.some((x) => x.attemptId === r.attemptId)) {
       // launched only while her queue runs (the server's rule, read in its INSERT); placed last of her queue
       const last = myQueue(cb.attempts).queued.reduce((m, a) => Math.max(m, a.position ?? 0), 0)
       cb.attempts.unshift({ attemptId: r.attemptId, threadId: it.threadId, state: 'queued', outcome: null, endedAt: null, mine: true,
-        closeReason: null, launched: cb.running === true, position: last + 1 })
+        closeReason: null, launched: cb.running === true, position: last + 1, goal: mission?.goal ?? null, reportFailed: false })
     }
-    // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4)
-    cbOutcome(T.callbackAdded(it.displayName?.trim() || T.noName), 'ok')
-    // launched or ready is the server's call (its queue may have stopped since the last read): the read says (L3e r1 #3)
-    requestRead('refresh')
-  } else if (r.kind === 'refused') {
-    cbOutcome(r.message || T.callbackFailed, 'error')
-    requestRead('refresh')
-  } else if (r.kind === 'rate') {
-    cbOutcome(T.callbackRate, 'error')
-  } else {
-    // may have been written: the list read again says (never a second POST by itself)
-    cbOutcome(T.callbackUnknown, 'error')
-    requestRead('refresh')
+    // the client named: a click that landed on a row the list moved under the cursor is seen (review r1 #4); launched or
+    // ready is the server's call (its queue may have stopped since the last read): the read says (L3e r1 #3)
+    return toList({ text: T.callbackAdded(name), cls: 'ok' }, true)
   }
-  refreshList()
+  if (r.kind === 'refused') return toList({ text: r.message || T.callbackFailed, cls: 'error' }, true)
+  // may have been written: the list read again says (never a second POST by itself)
+  toList({ text: T.callbackUnknown, cls: 'error' }, true)
 }
 
 async function withdraw(attemptId) {
