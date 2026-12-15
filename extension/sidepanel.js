@@ -567,7 +567,9 @@ function renderAdd(it) {
   goal.value = 'complete'
   const expected = el('p', { class: 'meta expected' })
   const noteLabel = el('span')
-  const note = el('textarea', { rows: '3', maxlength: String(NOTE_MAX) })
+  // no native maxlength: it counts UTF-16 units and cuts a valid instruction with emoji — the counter and `missionOf` bound
+  // it in code points, as the server does (Codex lot 2 r1 #8)
+  const note = el('textarea', { rows: '3' })
   const counter = el('p', { class: 'meta counter' })
   const add = el('button', { type: 'submit', class: 'primary', text: T.add })
   const cancel = el('button', { type: 'button', class: 'secondary', text: T.no })

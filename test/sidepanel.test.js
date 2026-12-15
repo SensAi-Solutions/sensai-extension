@@ -1951,7 +1951,8 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
       ['follow_up', 'Prendre des nouvelles / relancer'], ['other', 'Autre']])
     expect(field('p.expected').textContent).toBe('Résultat attendu : Les éléments obligatoires obtenus, ou ce que le client a refusé')
     expect(field('label.note').textContent).toBe('Consigne pour l’agent (facultatif)')
-    expect(field('textarea').getAttribute('maxlength')).toBe('300')
+    // no native maxlength: it counts UTF-16 units and would cut a valid instruction with emoji (Codex lot 2 r1 #8)
+    expect(field('textarea').hasAttribute('maxlength')).toBe(false)
     expect(field('p.counter').textContent).toBe('0 / 300')
     expect(button('Ajouter', addForm()).disabled).toBe(false)
     expect(sent(s)).toEqual([])
@@ -1983,6 +1984,24 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
     button('Ajouter', addForm()).click()
     await flush()
     expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'answer', note: 'Le parking est gratuit.' } }])
+  })
+
+  // Codex lot 2 r1 #8: the bound is 300 CODE POINTS (the counter, the validation and the server); an emoji is two UTF-16 units
+  it('an instruction of 300 code points with emoji is counted 300 / 300 and sent whole; one more turns « Ajouter » off', async () => {
+    const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
+    await openAddForm(addOf(1))
+    const note = '🙂'.repeat(20) + 'a'.repeat(280)
+    expect(note.length).toBe(320) // UTF-16 units: a native maxlength of 300 would have cut it
+    await chooseMission({ goal: 'other', note: `${note}b` })
+    expect(field('p.counter').textContent).toBe('301 / 300')
+    expect(button('Ajouter', addForm()).disabled).toBe(true)
+    await chooseMission({ note })
+    expect(field('p.counter').textContent).toBe('300 / 300')
+    expect(button('Ajouter', addForm()).disabled).toBe(false)
+    await vi.advanceTimersByTimeAsync(600)
+    button('Ajouter', addForm()).click()
+    await flush()
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'other', note } }])
   })
 
   it('« Autre » requires the instruction too; « Confirmer » does not, and an empty one is never sent', async () => {
