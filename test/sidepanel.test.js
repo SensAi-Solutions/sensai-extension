@@ -3,6 +3,8 @@
 // modules are never mocked): the event sequences of plan 2026-12-10 « À traiter » §1 lot 5, §7 n° 4 and §8, and of
 // Codex extension r1 #1 / #3.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { URL as NodeURL } from 'node:url'
 import { T } from '../extension/lib/texts.js'
 
 function fakeChrome(initialToken) {
@@ -1964,6 +1966,13 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
     expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true }]) // the default: no `mission` key
     expect(addForm()).toBeNull()
     expect(text()).toContain('Rappel de Client 1 ajouté à votre file.')
+  })
+
+  // code review r1 F9: happy-dom applies no CSS, so the tests above read the `hidden` property only; in Chrome `label { display:
+  // grid }` overrides the browser's own `[hidden]` — without this rule the message field shows under « Compléter » again
+  it('the stylesheet keeps `[hidden]` hidden whatever an element\'s display rule', () => {
+    const css = readFileSync(new NodeURL('../extension/sidepanel.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/^\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/m)
   })
 
   it('« Répondre à sa question »: the message is required — « Ajouter » stays off until it is typed; the counter follows; {goal, note} is sent', async () => {
