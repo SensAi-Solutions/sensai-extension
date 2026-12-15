@@ -6,6 +6,8 @@ h2 { font-size: 14px; margin: 0 0 10px; }
 p { margin: 0 0 10px; }
 form { display: grid; gap: 8px; }
 label { display: grid; gap: 4px; font-weight: 500; }
+/* 0.5.1: an element the panel hides (`hidden`) stays hidden whatever its display rule above (the message field of « Compléter ») */
+[hidden] { display: none !important; }
 input { font: inherit; padding: 8px; border: 1px solid #8a8f98; border-radius: 6px; }
 button, a.button { font: inherit; min-height: 36px; padding: 6px 12px; border-radius: 6px; border: 1px solid #1d4ed8; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
 button.primary, a.button.primary { background: #1d4ed8; color: #fff; }

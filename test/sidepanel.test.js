@@ -1938,7 +1938,7 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
   const text = () => view().textContent
   const openQueue = async () => { button(text().match(/Ma file \(\d+\)/)[0]).click(); await flush() }
 
-  it('the form: « Compléter la demande » preselected among the five goals, its expected result, an optional instruction, 0 / 300', async () => {
+  it('the form: « Compléter la demande » preselected among the four goals (0.5.1: « Autre » gone), its expected result, no message field', async () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
     await openAddForm(addOf(1))
     expect(addForm()).not.toBeNull()
@@ -1948,12 +1948,14 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
     expect(field('select').value).toBe('complete')
     expect([...field('select').options].map((o) => [o.value, o.textContent])).toEqual([
       ['complete', 'Compléter la demande'], ['answer', 'Répondre à sa question'], ['confirm', 'Confirmer / préciser sa réservation'],
-      ['follow_up', 'Prendre des nouvelles / relancer'], ['other', 'Autre']])
+      ['follow_up', 'Prendre des nouvelles / relancer']])
     expect(field('p.expected').textContent).toBe('Résultat attendu : Les éléments obligatoires obtenus, ou ce que le client a refusé')
-    expect(field('label.note').textContent).toBe('Consigne pour l’agent (facultatif)')
-    // no native maxlength: it counts UTF-16 units and would cut a valid instruction with emoji (Codex lot 2 r1 #8)
+    // 0.5.1 (design 2026-12-15 rappels-message-lu §2.1): « Compléter » takes no message — the field, its counter and its help hidden
+    expect(field('label.note').hidden).toBe(true)
+    expect(field('p.counter').hidden).toBe(true)
+    expect(field('p.help').hidden).toBe(true)
+    // no native maxlength: it counts UTF-16 units and would cut a valid message with emoji (Codex lot 2 r1 #8)
     expect(field('textarea').hasAttribute('maxlength')).toBe(false)
-    expect(field('p.counter').textContent).toBe('0 / 300')
     expect(button('Ajouter', addForm()).disabled).toBe(false)
     expect(sent(s)).toEqual([])
     await vi.advanceTimersByTimeAsync(600)
@@ -1964,12 +1966,17 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
     expect(text()).toContain('Rappel de Client 1 ajouté à votre file.')
   })
 
-  it('« Répondre à sa question »: the answer is required — « Ajouter » stays off until it is typed; the counter follows; {goal, note} is sent', async () => {
+  it('« Répondre à sa question »: the message is required — « Ajouter » stays off until it is typed; the counter follows; {goal, note} is sent', async () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
     await openAddForm(addOf(1))
     await chooseMission({ goal: 'answer' })
     expect(field('p.expected').textContent).toBe('Résultat attendu : La réponse transmise, ou la question restée ouverte')
-    expect(field('label.note').textContent).toBe('La réponse que l’agent transmettra de votre part')
+    // 0.5.1: the field is her message to the client, read word for word; the help says the language, no link, the transcript
+    expect(field('label.note').hidden).toBe(false)
+    expect(field('label.note').textContent).toBe('Votre message au client (lu mot pour mot)')
+    expect(field('p.help').hidden).toBe(false)
+    expect(field('p.help').textContent).toBe('Écrivez-le dans la langue de sa demande ; pas de lien (il ne serait pas lu) ; ce message apparaît dans le compte rendu de l’appel.')
+    expect(field('p.counter').textContent).toBe('0 / 300')
     expect(field('textarea').getAttribute('aria-required')).toBe('true')
     expect(button('Ajouter', addForm()).disabled).toBe(true)
     await chooseMission({ note: '  \n ' })
@@ -1987,12 +1994,12 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
   })
 
   // Codex lot 2 r1 #8: the bound is 300 CODE POINTS (the counter, the validation and the server); an emoji is two UTF-16 units
-  it('an instruction of 300 code points with emoji is counted 300 / 300 and sent whole; one more turns « Ajouter » off', async () => {
+  it('a message of 300 code points with emoji is counted 300 / 300 and sent whole; one more turns « Ajouter » off', async () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
     await openAddForm(addOf(1))
     const note = '🙂'.repeat(20) + 'a'.repeat(280)
     expect(note.length).toBe(320) // UTF-16 units: a native maxlength of 300 would have cut it
-    await chooseMission({ goal: 'other', note: `${note}b` })
+    await chooseMission({ goal: 'answer', note: `${note}b` })
     expect(field('p.counter').textContent).toBe('301 / 300')
     expect(button('Ajouter', addForm()).disabled).toBe(true)
     await chooseMission({ note })
@@ -2001,23 +2008,26 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
     await vi.advanceTimersByTimeAsync(600)
     button('Ajouter', addForm()).click()
     await flush()
-    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'other', note } }])
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'answer', note } }])
   })
 
-  it('« Autre » requires the instruction too; « Confirmer » does not, and an empty one is never sent', async () => {
+  it('0.5.1: « Confirmer » and « Prendre des nouvelles » require the message too; back to « Compléter », the text typed is never sent', async () => {
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
     await openAddForm(addOf(1))
-    await chooseMission({ goal: 'other' })
-    expect(field('label.note').textContent).toBe('Consigne pour l’agent (obligatoire)')
-    expect(button('Ajouter', addForm()).disabled).toBe(true)
-    await chooseMission({ goal: 'confirm' })
-    expect(field('label.note').textContent).toBe('Consigne pour l’agent (facultatif)')
-    expect(field('textarea').getAttribute('aria-required')).toBe('false')
+    for (const goal of ['confirm', 'follow_up']) {
+      await chooseMission({ goal })
+      expect(field('label.note').textContent, goal).toBe('Votre message au client (lu mot pour mot)')
+      expect(field('textarea').getAttribute('aria-required'), goal).toBe('true')
+      expect(button('Ajouter', addForm()).disabled, goal).toBe(true)
+    }
+    await chooseMission({ note: 'Vous arrivez bien le 20 ?' })
     expect(button('Ajouter', addForm()).disabled).toBe(false)
+    await chooseMission({ goal: 'complete' })
+    expect(field('label.note').hidden).toBe(true)
     await vi.advanceTimersByTimeAsync(600)
     button('Ajouter', addForm()).click()
     await flush()
-    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true, mission: { goal: 'confirm' } }])
+    expect(sent(s)).toEqual([{ botId: 'bot-1', requestKey: 'conv-1/1', prepare: true }])
   })
 
   it('« Annuler » closes the form: nothing is sent, the list is back with its button', async () => {
@@ -2033,16 +2043,16 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
   })
 
   it('a refused mission (400 invalid_mission): the form stays with what she typed and a French error that never repeats the note', async () => {
-    const note = 'Proposer la chambre 12 au lieu de la 14'
+    const note = 'La chambre 12 est disponible au lieu de la 14.'
     const { s } = await open({ me: ME, cbList: () => json(200, { available: true, attempts: [] }), list: LIST, cbAdd: () => json(400, { reason: 'invalid_mission' }) })
-    await addToQueue(addOf(1), { goal: 'other', note })
+    await addToQueue(addOf(1), { goal: 'answer', note })
     expect(sent(s)).toHaveLength(1)
     expect(addForm()).not.toBeNull()
-    expect(field('select').value).toBe('other')
+    expect(field('select').value).toBe('answer')
     expect(field('textarea').value).toBe(note)
     const alert = field('p.error')
     expect(alert.getAttribute('role')).toBe('alert')
-    expect(alert.textContent).toBe('Consigne refusée : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.')
+    expect(alert.textContent).toBe('Message refusé : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.')
     expect(text()).not.toContain('chambre 12') // the note is only in the field's value, never written as text
     expect(button('Ajouter', addForm()).disabled).toBe(false)
     expect(button('Annuler', addForm()).disabled).toBe(false)
@@ -2075,7 +2085,7 @@ describe('callbacks 0.5.0 — the mission at the add', () => {
 
   it('a call just added says the goal she chose in « Ma file » at once', async () => {
     await open({ me: ME, cbList: () => json(200, { available: true, running: false, attempts: [] }), list: LIST, cbAdd: () => json(201, { attemptId: 'att-7' }) })
-    await addToQueue(addOf(2), { goal: 'follow_up' })
+    await addToQueue(addOf(2), { goal: 'follow_up', note: 'Tout s’est bien passé ?' })
     await openQueue()
     const row = view().querySelector('ol.queue li')
     expect(row.querySelector('.name').textContent).toBe('Client 2')

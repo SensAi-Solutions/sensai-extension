@@ -8,12 +8,14 @@
 // - QUEUE (L3e, design 2026-12-13 v0.2 §3.1): her callback queue of the agent — « Lancer », « Suspendre », « Vider la file »,
 //   ↑ / ↓ and « Annuler »; the clients are added from the list (« Ajouter à ma file »);
 // - ADD (0.5.0, design 2026-12-14 rappels-mission v0.4 §4): « Ajouter à ma file » opens the form of her mission — the goal,
-//   its expected result, her instruction — sent by « Ajouter »; « Annuler » goes back to the list.
+//   its expected result, her instruction — sent by « Ajouter »; « Annuler » goes back to the list. 0.5.1 (design 2026-12-15
+//   rappels-message-lu v0.3 §2.1, §2.4): four goals (« Autre » gone); on « Répondre », « Confirmer » and « Prendre des
+//   nouvelles » her message to the client, read word for word by the platform, is required; « Compléter » takes none.
 // Text only (textContent), never parsed HTML. Every answer is shown only if its ticket is still current (lib/session.js).
 import { parseNameBox } from './lib/selection.js'
 import { createSession, maskIdentifier, decideResolve, mayResolve, unchanged, LIST_MIN_GAP_MS, LIST_POLL_MS } from './lib/session.js'
 import { login, lookup, threadOf, resolveThread, registerBot, toHandle, conversationUrl, conversationOfKey, me, setCallbackName, callbacks, enqueueCallback, cancelCallback, queueCommand, moveCallback } from './lib/api.js'
-import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, historyLine, GOALS, NOTE_MAX, noteRequired, missionOf, goalLabel, reportLine } from './lib/callbacks.js'
+import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, historyLine, FORM_GOALS, NOTE_MAX, noteRequired, missionOf, goalLabel, reportLine } from './lib/callbacks.js'
 import { T } from './lib/texts.js'
 
 const view = document.getElementById('view')
@@ -563,24 +565,33 @@ function openAdd(it) {
 
 function renderAdd(it) {
   const name = it.displayName?.trim() || T.noName
-  const goal = el('select', {}, ...GOALS.map((g) => el('option', { value: g, text: T.goals[g] })))
+  // 0.5.1 (design 2026-12-15 rappels-message-lu v0.3 §2.1): four goals, « Autre » gone
+  const goal = el('select', {}, ...FORM_GOALS.map((g) => el('option', { value: g, text: T.goals[g] })))
   goal.value = 'complete'
   const expected = el('p', { class: 'meta expected' })
   const noteLabel = el('span')
-  // no native maxlength: it counts UTF-16 units and cuts a valid instruction with emoji — the counter and `missionOf` bound
+  // no native maxlength: it counts UTF-16 units and cuts a valid message with emoji — the counter and `missionOf` bound
   // it in code points, as the server does (Codex lot 2 r1 #8)
   const note = el('textarea', { rows: '3' })
+  const noteField = el('label', { class: 'note' }, noteLabel, note)
   const counter = el('p', { class: 'meta counter' })
+  // 0.5.1 (§2.4): the language advice, no link, and the call's transcript keeps the message
+  const help = el('p', { class: 'meta help', text: T.noteHelp })
   const add = el('button', { type: 'submit', class: 'primary', text: T.add })
   const cancel = el('button', { type: 'button', class: 'secondary', text: T.no })
   const err = el('p', { class: 'error', role: 'alert' })
   const form = el('form', { class: 'add-form' }, el('label', {}, T.goalLabel, goal), expected,
-    el('label', { class: 'note' }, noteLabel, note), counter, el('div', { class: 'actions' }, add, cancel), err)
-  // the expected result, the instruction's label and whether « Ajouter » may be clicked follow the goal and the text
+    noteField, counter, help, el('div', { class: 'actions' }, add, cancel), err)
+  // the expected result, the message field (« Compléter » takes none: hidden) and whether « Ajouter » may be clicked follow the
+  // goal and the text
   const sync = () => {
+    const withMessage = noteRequired(goal.value)
     expected.textContent = T.expectedResult(T.goalResults[goal.value])
     noteLabel.textContent = T.noteLabel(goal.value)
-    note.setAttribute('aria-required', String(noteRequired(goal.value)))
+    noteField.hidden = !withMessage
+    counter.hidden = !withMessage
+    help.hidden = !withMessage
+    note.setAttribute('aria-required', String(withMessage))
     counter.textContent = T.noteCount([...note.value].length, NOTE_MAX)
     add.disabled = cbBusy || !missionOf(goal.value, note.value).ok
   }

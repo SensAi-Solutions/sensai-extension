@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, GOALS, NOTE_MAX, missionOf, noteRequired, goalLabel, reportLine } from '../extension/lib/callbacks.js'
+import { normalizeCallbackName, spokenName, attemptOf, isOpen, myQueue, attemptLine, GOALS, FORM_GOALS, NOTE_MAX, missionOf, noteRequired, goalLabel, reportLine } from '../extension/lib/callbacks.js'
 import { T } from '../extension/lib/texts.js'
 
 describe('normalizeCallbackName — the server rule (sensai-chatbot utils/person-name.ts)', () => {
@@ -86,25 +86,33 @@ describe('the mission at the add', () => {
     ])
     expect(NOTE_MAX).toBe(300)
   })
-  it('the instruction is required for « Répondre » and « Autre » only; its label says what it is for', () => {
-    expect(GOALS.filter(noteRequired)).toEqual(['answer', 'other'])
-    expect(T.noteLabel('answer')).toBe('La réponse que l’agent transmettra de votre part')
-    expect(T.noteLabel('other')).toBe('Consigne pour l’agent (obligatoire)')
-    for (const g of ['complete', 'confirm', 'follow_up']) expect(T.noteLabel(g)).toBe('Consigne pour l’agent (facultatif)')
+  // 0.5.1 (design 2026-12-15 rappels-message-lu v0.3 §2.1, §2.4): « Autre » is gone from the form (the server refuses it at the
+  // add; a row written before is still read); the three goals that read her message require it; « Compléter » takes none
+  it('0.5.1: the form offers four goals, « Autre » gone; the decoder still knows it (a row written before)', () => {
+    expect(FORM_GOALS).toEqual(['complete', 'answer', 'confirm', 'follow_up'])
+    expect(GOALS).toContain('other')
+    expect(goalLabel('other')).toBe('Autre')
   })
-  it('missionOf: the default (« complete », no instruction) is no mission at all; else {goal, note?}, the note trimmed, never empty', () => {
+  it('0.5.1: the message is required for « Répondre », « Confirmer » and « Prendre des nouvelles »; its label and its help say it is read word for word', () => {
+    expect(GOALS.filter(noteRequired)).toEqual(['answer', 'confirm', 'follow_up'])
+    for (const g of ['answer', 'confirm', 'follow_up']) expect(T.noteLabel(g)).toBe('Votre message au client (lu mot pour mot)')
+    expect(T.noteHelp).toBe('Écrivez-le dans la langue de sa demande ; pas de lien (il ne serait pas lu) ; ce message apparaît dans le compte rendu de l’appel.')
+  })
+  it('missionOf: « Compléter » is no mission at all, whatever is in the field; else {goal, note}, the note trimmed', () => {
     expect(missionOf('complete', '')).toEqual({ ok: true, mission: undefined })
     expect(missionOf('complete', ' \n ')).toEqual({ ok: true, mission: undefined })
-    expect(missionOf('complete', '  Arrivée tardive ')).toEqual({ ok: true, mission: { goal: 'complete', note: 'Arrivée tardive' } })
-    expect(missionOf('confirm', '')).toEqual({ ok: true, mission: { goal: 'confirm' } })
-    expect(missionOf('follow_up', '   ')).toEqual({ ok: true, mission: { goal: 'follow_up' } })
+    // a text typed under another goal then « Compléter » chosen never leaves (no message on this goal — design §2.1)
+    expect(missionOf('complete', '  Arrivée tardive ')).toEqual({ ok: true, mission: undefined })
+    expect(missionOf('confirm', '  Vous arrivez bien le 20 ? ')).toEqual({ ok: true, mission: { goal: 'confirm', note: 'Vous arrivez bien le 20 ?' } })
+    expect(missionOf('follow_up', 'Tout s’est bien passé ?')).toEqual({ ok: true, mission: { goal: 'follow_up', note: 'Tout s’est bien passé ?' } })
     expect(missionOf('answer', 'Le parking est gratuit.')).toEqual({ ok: true, mission: { goal: 'answer', note: 'Le parking est gratuit.' } })
   })
-  it('missionOf: a required instruction missing, an unknown goal, an instruction over 300 characters are refused', () => {
-    for (const [g, n] of [['answer', ''], ['answer', '  \n\t'], ['other', ''], ['sing', 'x'], [undefined, ''], ['other', 'é'.repeat(301)]]) {
+  it('missionOf: a required message missing, « Autre », an unknown goal, a message over 300 characters are refused', () => {
+    for (const [g, n] of [['answer', ''], ['answer', '  \n\t'], ['confirm', ''], ['follow_up', '   '], ['other', 'Demander la date'], ['other', ''],
+      ['sing', 'x'], [undefined, ''], ['answer', 'é'.repeat(301)]]) {
       expect(missionOf(g, n)).toEqual({ ok: false })
     }
-    expect(missionOf('other', '😀'.repeat(300)).ok).toBe(true) // 300 code points, as the server counts them
+    expect(missionOf('answer', '😀'.repeat(300)).ok).toBe(true) // 300 code points, as the server counts them
   })
   it('missionOf: a tab pasted from a spreadsheet becomes a space (the server refuses control characters)', () => {
     expect(missionOf('confirm', 'Chambre\t12\tdu 3 au 5')).toEqual({ ok: true, mission: { goal: 'confirm', note: 'Chambre 12 du 3 au 5' } })

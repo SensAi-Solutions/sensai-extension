@@ -70,23 +70,29 @@ export function attemptLine(a, now = Date.now()) {
 
 // --- 0.5.0: the mission at « Ajouter à ma file » (design 2026-12-14 rappels-mission v0.4 §1, §4) -----------------------
 
-/** The goals, in the form's order; `complete` is the default. The server's list (`contracts/callback-mission.ts`). */
+/** The server's goals (`contracts/callback-mission.ts`): what the decoders and « Ma file » know. `other` is retired (0.5.1): the
+ *  server refuses it at the add, a row written before is still read. */
 export const GOALS = ['complete', 'answer', 'confirm', 'follow_up', 'other']
-/** The instruction's bound, in code points as the server counts them (`MISSION_NOTE_MAX`). */
+/** The form's goals, in its order; `complete` is the default (0.5.1, design 2026-12-15 rappels-message-lu v0.3 §2.1: « Autre »
+ *  is gone). */
+export const FORM_GOALS = ['complete', 'answer', 'confirm', 'follow_up']
+/** The message's bound, in code points as the server counts them (`MISSION_NOTE_MAX`). */
 export const NOTE_MAX = 300
-const NOTE_REQUIRED = new Set(['answer', 'other'])
+const NOTE_REQUIRED = new Set(['answer', 'confirm', 'follow_up'])
 
-/** `answer` carries the answer to pass on, `other` says what to do: both need the instruction. */
+/** 0.5.1: « Répondre », « Confirmer » and « Prendre des nouvelles » carry her message to the client, read word for word by
+ *  the platform: it is required (`NOTE_REQUIRED_GOALS`); « Compléter » takes none. */
 export const noteRequired = (goal) => NOTE_REQUIRED.has(goal)
 
-/** What « Ajouter » sends: `mission` undefined = the default (`complete`, no instruction) — no `mission` key at all; else
- *  `{goal, note?}`, the note trimmed and never empty. A tab (a cell pasted from a sheet) becomes a space: the server refuses
- *  control characters (it folds line breaks itself). `ok: false` = a required instruction is missing, or out of bounds. */
+/** What « Ajouter » sends: `mission` undefined = « Compléter » — no `mission` key at all, whatever the field holds (it is
+ *  hidden; no message on this goal); else `{goal, note}`, the note trimmed and never empty. A tab (a cell pasted from a sheet)
+ *  becomes a space: the server refuses control characters (it folds line breaks itself). `ok: false` = a required message is
+ *  missing, out of bounds, or a goal the form does not offer. */
 export function missionOf(goal, text) {
-  if (!GOALS.includes(goal)) return { ok: false }
+  if (!FORM_GOALS.includes(goal)) return { ok: false }
+  if (goal === 'complete') return { ok: true, mission: undefined }
   const note = typeof text === 'string' ? text.replace(/[\t\v\f]/g, ' ').trim() : ''
-  if ([...note].length > NOTE_MAX || (note === '' && noteRequired(goal))) return { ok: false }
-  if (note === '') return { ok: true, mission: goal === 'complete' ? undefined : { goal } }
+  if ([...note].length > NOTE_MAX || note === '') return { ok: false }
   return { ok: true, mission: { goal, note } }
 }
 

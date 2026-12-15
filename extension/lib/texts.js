@@ -130,10 +130,11 @@ export const T = {
     other: 'Le résultat de la consigne, ou ce qui reste à faire',
   },
   expectedResult: (text) => `Résultat attendu : ${text}`,
-  noteLabel: (goal) => (goal === 'answer' ? 'La réponse que l’agent transmettra de votre part'
-    : goal === 'other' ? 'Consigne pour l’agent (obligatoire)' : 'Consigne pour l’agent (facultatif)'),
+  // 0.5.1 (design 2026-12-15 rappels-message-lu v0.3 §2.4): her message to the client, read word for word by the platform
+  noteLabel: () => 'Votre message au client (lu mot pour mot)',
+  noteHelp: 'Écrivez-le dans la langue de sa demande ; pas de lien (il ne serait pas lu) ; ce message apparaît dans le compte rendu de l’appel.',
   noteCount: (n, max) => `${n} / ${max}`,
   add: 'Ajouter',
-  missionInvalid: 'Consigne refusée : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.',
+  missionInvalid: 'Message refusé : 300 caractères au plus, sans caractère spécial. Le rappel n’a pas été ajouté.',
   reportFailed: 'Compte rendu non transmis au registre',
 }
